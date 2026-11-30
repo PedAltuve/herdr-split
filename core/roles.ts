@@ -4,7 +4,7 @@
  * personal role files (`roles/<name>.md` next to it) override both, and project role files
  * (`<git root>/.herdr-split/roles/<name>.md`) may only add new names.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { listAgents, readConfigObject, UsageError, type Agent } from "./split.ts";
 
@@ -25,10 +25,44 @@ export interface SkippedRole {
 }
 
 const MAX_ROLE_FILE_BYTES = 64 * 1024;
+/** Start of the reason a project file is refused because the name is already held. */
+const REPLACE_REASON = "a project role cannot replace the";
 
 /** Text from role files must not reach a terminal with escape sequences: drop C0/C1 controls (keeping \n and \t when asked). */
 function stripControls(text: string, keepWhitespace = false): string {
 	return text.replace(keepWhitespace ? /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g : /[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
+/** Names and paths from the file system: controls become visible \xNN text, so a bad file name can never read as a valid one. */
+function visible(text: string): string {
+	return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
+/**
+ * The file's text, read through one descriptor (no symlink for project files, never blocking on a
+ * FIFO) and at most 64 KiB, or the reason it is not a usable role file.
+ */
+function readRoleFile(path: string, project: boolean): { text: string } | string {
+	let fd: number;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY | (project ? constants.O_NOFOLLOW : 0));
+	} catch (error) {
+		if (project && (error as { code?: string }).code === "ELOOP") return "it is a symlink; project role files must be regular files";
+		return `it cannot be read: ${(error as Error).message}`;
+	}
+	try {
+		if (!fstatSync(fd).isFile()) return "it is not a regular file";
+		// The size from stat is not trusted (it can change, and /proc files say 0): read one byte past the limit.
+		const buffer = Buffer.alloc(MAX_ROLE_FILE_BYTES + 1);
+		let length = 0;
+		for (let n; length < buffer.length && (n = readSync(fd, buffer, length, buffer.length - length, null)) > 0; ) length += n;
+		if (length > MAX_ROLE_FILE_BYTES) return "it is larger than 64 KiB";
+		return { text: buffer.toString("utf8", 0, length) };
+	} catch (error) {
+		return `it cannot be read: ${(error as Error).message}`;
+	} finally {
+		closeSync(fd);
+	}
 }
 
 export const NAME_PATTERN = "^[a-z][a-z0-9_-]{0,31}$";
@@ -105,7 +139,7 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
 		const name = file.slice(0, -".md".length);
 		const source = join(dir, file);
 		const skip = (reason: string) => {
-			skipped.push({ name: stripControls(name), source: stripControls(source), reason: stripControls(reason) });
+			skipped.push({ name: visible(name), source: visible(source), reason: stripControls(reason) });
 			if (NAME_RE.test(name)) invalidNames.push(name);
 		};
 		if (!NAME_RE.test(name)) {
@@ -116,29 +150,14 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
 			skip("it has the same name as an agent");
 			continue;
 		}
-		let parsed;
-		try {
-			// Look before reading: a device or FIFO behind the name would hang readFileSync.
-			if (project && lstatSync(source).isSymbolicLink()) {
-				skip("it is a symlink; project role files must be regular files");
-				continue;
-			}
-			const info = statSync(source);
-			if (!info.isFile()) {
-				skip("it is not a regular file");
-				continue;
-			}
-			if (info.size > MAX_ROLE_FILE_BYTES) {
-				skip("it is larger than 64 KiB");
-				continue;
-			}
-			parsed = parseRoleFile(readFileSync(source, "utf8"), agents);
-		} catch (error) {
-			skip(`it cannot be read: ${(error as Error).message}`);
+		const read = readRoleFile(source, project);
+		if (typeof read === "string") {
+			skip(read);
 			continue;
 		}
+		const parsed = parseRoleFile(read.text, agents);
 		if (typeof parsed === "string") skip(parsed);
-		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, source: stripControls(source) });
+		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, source: visible(source) });
 	}
 	return { roles, skipped, invalidNames };
 }
@@ -148,7 +167,11 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
  * personal role files, then project role files that add new names. roles.json errors throw; role
  * files that cannot be used are returned in `skipped` so the other roles keep working.
  */
-export function loadRoles(rolesFile: string | undefined, agents: Agent[], cwd: string = process.cwd()): { roles: Role[]; skipped: SkippedRole[] } {
+export function loadRoles(
+	rolesFile: string | undefined,
+	agents: Agent[],
+	cwd: string = process.cwd(),
+): { roles: Role[]; skipped: SkippedRole[]; unread?: SkippedRole } {
 	// A user agent named like a built-in role shadows that role; only roles.json clashes are errors.
 	const roles: Record<string, Omit<Role, "name">> = Object.fromEntries(
 		Object.entries(BUILTIN)
@@ -166,23 +189,29 @@ export function loadRoles(rolesFile: string | undefined, agents: Agent[], cwd: s
 		}
 	}
 	const skipped: SkippedRole[] = [];
+	/** Names an invalid personal file claims: no project role may take them, with or without a lower role. */
+	const claimed = new Map<string, string>();
 	if (rolesFile) {
 		const personal = readRoleDir(join(dirname(rolesFile), "roles"), agents, false);
 		for (const { name, ...role } of personal.roles) roles[name] = role;
 		// An invalid personal file hides the lower role of its name rather than letting it quietly win.
 		for (const name of personal.invalidNames) if (Object.hasOwn(roles, name)) delete roles[name];
+		for (const s of personal.skipped) if (personal.invalidNames.includes(s.name)) claimed.set(s.name, s.source);
 		skipped.push(...personal.skipped);
 	}
 	const root = gitRoot(cwd);
 	// A symlinked .herdr-split or roles directory could point outside the repository: project roles are then not read at all.
 	const linked = root && [join(root, ".herdr-split"), join(root, ".herdr-split", "roles")].find((d) => isSymlink(d));
-	if (root && linked) skipped.push({ name: "*", source: stripControls(linked), reason: "it is a symlink; project role directories must be real directories" });
-	else if (root) {
+	let unread: SkippedRole | undefined;
+	if (root && linked) {
+		unread = { name: "*", source: visible(linked), reason: "it is a symlink; project role directories must be real directories" };
+		skipped.push(unread);
+	} else if (root) {
 		// Project files come with the repository, which may be someone else's: they never replace a role you have.
 		const project = readRoleDir(join(root, ".herdr-split", "roles"), agents, true);
 		for (const { name, ...role } of project.roles) {
-			const existing = Object.hasOwn(roles, name) ? roles[name] : undefined;
-			if (existing) skipped.push({ name, source: role.source, reason: `a project role cannot replace the "${name}" role from ${existing.source}` });
+			const holder = Object.hasOwn(roles, name) ? roles[name]!.source : claimed.get(name);
+			if (holder) skipped.push({ name, source: role.source, reason: `${REPLACE_REASON} "${name}" role from ${holder}` });
 			else roles[name] = role;
 		}
 		skipped.push(...project.skipped);
@@ -192,6 +221,7 @@ export function loadRoles(rolesFile: string | undefined, agents: Agent[], cwd: s
 			.sort()
 			.map((name) => ({ name, ...roles[name]! })),
 		skipped: skipped.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
+		unread,
 	};
 }
 
@@ -210,18 +240,22 @@ export interface Target {
 export function resolveTarget(sel: { agent?: string; role?: string }, agentsFile?: string, rolesFile?: string, cwd?: string): Target {
 	if (!sel.agent && !sel.role) throw new UsageError("--agent or --role is required");
 	const agents = listAgents(agentsFile);
-	const { roles, skipped } = loadRoles(rolesFile, agents, cwd);
+	const { roles, skipped, unread } = loadRoles(rolesFile, agents, cwd);
 	const roleNames = roles.map((r) => r.name).join(", ");
+	// Project roles that were not read at all may hold the name asked for: say why instead of only "unknown".
+	const unreadNote = unread ? `. Project roles were not read: ${unread.source}: ${unread.reason}` : "";
 	/** A role asked for by name; a role file that was skipped explains why instead of "unknown". */
 	const findRole = (name: string) => {
 		const found = roles.find((r) => r.name === name);
-		const bad = found ? undefined : skipped.find((s) => s.name === name);
+		// The file that holds the name explains it better than a project file refused because of it.
+		const named = found ? [] : skipped.filter((s) => s.name === name);
+		const bad = named.find((s) => !s.reason.startsWith(REPLACE_REASON)) ?? named[0];
 		if (bad) throw new UsageError(`Role "${name}" cannot be used: ${bad.source}: ${bad.reason}`);
 		return found;
 	};
 	const roleNamed = (name: string) => {
 		const found = findRole(name);
-		if (!found) throw new UsageError(`Unknown role "${name}". Known roles: ${roleNames}`);
+		if (!found) throw new UsageError(`Unknown role "${name}". Known roles: ${roleNames}${unreadNote}`);
 		return found;
 	};
 	let agent: Agent | undefined;
@@ -230,7 +264,7 @@ export function resolveTarget(sel: { agent?: string; role?: string }, agentsFile
 		agent = agents.find((a) => a.name === sel.agent);
 		if (!agent) {
 			role = findRole(sel.agent);
-			if (!role) throw new UsageError(`Unknown agent "${sel.agent}". Known agents: ${agents.map((a) => a.name).join(", ")}. Known roles: ${roleNames}`);
+			if (!role) throw new UsageError(`Unknown agent "${sel.agent}". Known agents: ${agents.map((a) => a.name).join(", ")}. Known roles: ${roleNames}${unreadNote}`);
 			if (sel.role) throw new UsageError(`--agent ${sel.agent} is a role; it cannot be combined with --role`);
 		}
 	}
