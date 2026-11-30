@@ -1,22 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitRoot, listRoles, loadRoles, NAME_RE, resolveTarget } from "./roles.ts";
 import { listAgents, UsageError } from "./split.ts";
-
-/** A readable regular file (not masked by a device in a container), so the bounded-read test can rely on it. */
-function readableFile(path: string): boolean {
-	try {
-		accessSync(path, constants.R_OK);
-		return statSync(path).isFile();
-	} catch {
-		return false;
-	}
-}
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-split");
 
@@ -307,13 +297,73 @@ test("#12: a skipped file with an invalid name never shows a valid role name", (
 	assert.throws(() => resolveTarget({ role: "critic" }, undefined, f.rolesFile, f.cwd), /^Error: Unknown role "critic"/);
 });
 
-test("#12: a role file is read through one bounded read, even when its size is not known up front", { skip: !readableFile("/proc/kallsyms") && "needs a readable /proc/kallsyms" }, () => {
-	// /proc files report size 0 but read far more than 64 KiB.
+/** Runs `body` in a child process where node:fs is patched by `patch` before core/roles.ts is imported. */
+function inChild(f: ReturnType<typeof fixture>, patch: string, body: string, args: string[] = []) {
+	const script = `
+		import fs from "node:fs";
+		import { syncBuiltinESMExports } from "node:module";
+		import { pathToFileURL } from "node:url";
+		import assert from "node:assert/strict";
+		const [rolesUrl, cwd, rolesFile, ...args] = process.argv.slice(1);
+		${patch}
+		syncBuiltinESMExports();
+		const { loadRoles } = await import(pathToFileURL(rolesUrl));
+		${body}
+	`;
+	const roles = join(dirname(BIN), "..", "core", "roles.ts");
+	return spawnSync(process.execPath, ["--input-type=module", "-e", script, roles, f.project, f.rolesFile, ...args], {
+		encoding: "utf8",
+		timeout: 3000,
+	});
+}
+
+test("#12: a role file is read through one bounded read, even when its size is not known up front", (t) => {
 	const f = fixture();
-	symlinkSync("/proc/kallsyms", join(f.personalDir, "huge.md"));
-	const { roles, skipped } = loadRoles(f.rolesFile, listAgents(), f.cwd);
-	assert.ok(!roles.some((r) => r.name === "huge"), "huge must not load");
-	assert.equal(skipped.find((s) => s.name === "huge")?.reason, "it is larger than 64 KiB");
+	t.after(() => rmSync(dirname(f.project), { recursive: true, force: true }));
+	const big = join(f.personalDir, "huge.md");
+	writeFileSync(big, Buffer.alloc(1024 * 1024, "a"));
+	// fstat claims 10 bytes (like a /proc file); the loader must not trust it and must stop reading at the limit.
+	const run = inChild(
+		f,
+		`
+		const open = fs.openSync, fstat = fs.fstatSync, read = fs.readSync;
+		const roleFds = new Set();
+		globalThis.bytes = 0;
+		fs.openSync = (p, ...a) => { const fd = open(p, ...a); if (String(p).endsWith("huge.md")) roleFds.add(fd); return fd; };
+		fs.fstatSync = (fd, ...a) => { const s = fstat(fd, ...a); if (roleFds.has(fd)) s.size = 10; return s; };
+		fs.readSync = (fd, ...a) => { const n = read(fd, ...a); if (roleFds.has(fd)) globalThis.bytes += n; return n; };
+		`,
+		`
+		const result = loadRoles(rolesFile, [], cwd);
+		assert.ok(!result.roles.some((r) => r.name === "huge"));
+		assert.equal(result.skipped.find((s) => s.name === "huge")?.reason, "it is larger than 64 KiB");
+		assert.ok(globalThis.bytes > 0 && globalThis.bytes <= 65537, "read " + globalThis.bytes);
+		`,
+	);
+	assert.ifError(run.error);
+	assert.equal(run.status, 0, run.stderr);
+});
+
+test("#12: a personal role file linked to a device or FIFO is never opened", (t) => {
+	const f = fixture();
+	t.after(() => rmSync(dirname(f.project), { recursive: true, force: true }));
+	symlinkSync("/dev/null", join(f.personalDir, "dev.md"));
+	execFileSync("mkfifo", [join(f.personalDir, "fifo.md")]);
+	const run = inChild(
+		f,
+		`
+		const open = fs.openSync;
+		globalThis.opened = [];
+		fs.openSync = (p, ...a) => { globalThis.opened.push(String(p)); return open(p, ...a); };
+		`,
+		`
+		const { skipped } = loadRoles(rolesFile, [], cwd);
+		for (const name of ["dev", "fifo"]) assert.equal(skipped.find((s) => s.name === name)?.reason, "it is not a regular file", name);
+		assert.deepEqual(globalThis.opened.filter((p) => /[\\/](dev|fifo)\.md$/.test(p) || p === "/dev/null"), []);
+		`,
+	);
+	assert.ifError(run.error);
+	assert.equal(run.status, 0, run.stderr);
 });
 
 test("#12: swapping a regular role file to a FIFO cannot block", (t) => {
@@ -337,6 +387,13 @@ test("#12: swapping a regular role file to a FIFO cannot block", (t) => {
 		}
 		fs.statSync = (p, ...args) => {
 			const result = stat(p, ...args);
+			if (p === path) swap();
+			return result;
+		};
+		// Swap right after the type check by path: the file looked regular, then it is a FIFO when opened.
+		const lstat = fs.lstatSync;
+		fs.lstatSync = (p, ...args) => {
+			const result = lstat(p, ...args);
 			if (p === path) swap();
 			return result;
 		};

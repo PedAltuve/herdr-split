@@ -4,7 +4,7 @@
  * personal role files (`roles/<name>.md` next to it) override both, and project role files
  * (`<git root>/.herdr-split/roles/<name>.md`) may only add new names.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { listAgents, readConfigObject, UsageError, type Agent } from "./split.ts";
 
@@ -39,10 +39,20 @@ function visible(text: string): string {
 }
 
 /**
- * The file's text, read through one descriptor (no symlink for project files, never blocking on a
- * FIFO) and at most 64 KiB, or the reason it is not a usable role file.
+ * The file's text, or the reason it is not a usable role file. The type is checked by path first, so a
+ * directory, device or FIFO is never opened; the file is then opened once (no symlink for project files,
+ * never blocking on a FIFO), rechecked through that descriptor in case it was swapped, and read through it
+ * up to 64 KiB.
  */
 function readRoleFile(path: string, project: boolean): { text: string } | string {
+	try {
+		// Project files must not be symlinks; a personal file may link to a regular file.
+		const before = project ? lstatSync(path) : statSync(path);
+		if (project && before.isSymbolicLink()) return "it is a symlink; project role files must be regular files";
+		if (!before.isFile()) return "it is not a regular file";
+	} catch (error) {
+		return `it cannot be read: ${(error as Error).message}`;
+	}
 	let fd: number;
 	try {
 		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY | (project ? constants.O_NOFOLLOW : 0));
