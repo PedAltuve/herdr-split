@@ -186,3 +186,8 @@ test("S6: help, help --json and the README document --prompt and --args-from-tra
 	for (const flag of ["--prompt", "--args-from-transcript"]) assert.ok(readme.includes(flag), `README misses ${flag}`);
 	assert.match(readme.split("## Usage")[1]!.split("\n## ")[0]!, /^\/split gentle \S+ \S+/m);
 });
+
+test("the split notice waits 30 s by default for the new agent to be ready", () => {
+	assert.equal(OPTIONS.timeout.default, "30000");
+	assert.equal(optionDoc("timeout").default, "30000");
+});
