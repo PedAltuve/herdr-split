@@ -34,7 +34,7 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	"source-pane": { value: "<pane>", description: "Pane the conversation is split from." },
 	pane: { value: "<pane>", description: "Pane that receives the notice." },
 	"notice-file": { value: "<file>", description: "File holding the split notice." },
-	timeout: { value: "<ms>", description: "How long to wait for the agent to be ready.", default: "120000" },
+	timeout: { value: "<ms>", description: "How long to wait for the agent to be ready.", default: "30000" },
 };
 
 export interface CommandDoc {

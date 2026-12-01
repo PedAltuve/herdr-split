@@ -1,11 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { gitRoot, listRoles, loadRoles, resolveTarget } from "./roles.ts";
+import { fileURLToPath } from "node:url";
+import { gitRoot, listRoles, loadRoles, NAME_RE, resolveTarget } from "./roles.ts";
 import { listAgents, UsageError } from "./split.ts";
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-split");
 
 /** A config dir (roles.json optional, personal role files) and a git project with project role files. */
 function fixture(opts: { rolesJson?: unknown; personal?: Record<string, string>; project?: Record<string, string>; git?: boolean } = {}) {
@@ -174,7 +177,7 @@ test("S7: directories and FIFOs named *.md are never read; files over 64 KiB are
 
 const OSC = "\u001b]52;c;aGk=\u0007";
 
-test("S8: control characters are stripped from prompts (newline and tab kept) and from skipped reasons and sources", () => {
+test("S8: control characters are stripped from prompts (newline and tab kept) and reasons, and shown as \\xNN in names and sources", () => {
 	const f = fixture({
 		personal: {
 			"ok.md": `Line one ${OSC}\r\n\tindented\u0000\u0085 end\r\n`,
@@ -188,12 +191,12 @@ test("S8: control characters are stripped from prompts (newline and tab kept) an
 	const text = JSON.stringify(skipped).concat(JSON.stringify(roles));
 	assert.doesNotMatch(text, /\\u001b|\\u0007|\\u0085|\\u0000/);
 	for (const s of skipped) assert.doesNotMatch(`${s.name}${s.reason}${s.source}`, /[\u0000-\u001f\u007f-\u009f]/);
-	assert.match(skipped.find((s) => s.source.includes("esc"))!.source, /esc\[31m\.md$/);
+	assert.match(skipped.find((s) => s.source.includes("esc"))!.source, /esc\\x1b\[31m\.md$/);
 });
 
 test("S8: the CLI prints no control characters from role files on stdout or stderr", () => {
 	const f = fixture({ project: { "bad.md": `---\n${OSC}agent: x\n---\nBody`, "ok.md": `Hello ${OSC}`, [`esc\u001b[31m.md`]: "Hello" } });
-	const bin = join(dirname(new URL(import.meta.url).pathname), "..", "bin", "herdr-split");
+	const bin = BIN;
 	const env = { ...process.env, XDG_CONFIG_HOME: dirname(dirname(f.rolesFile)) };
 	const roles = spawnSync(bin, ["roles"], { cwd: f.cwd, env, encoding: "utf8" });
 	assert.equal(roles.status, 0, roles.stderr);
@@ -204,8 +207,9 @@ test("S8: the CLI prints no control characters from role files on stdout or stde
 	for (const out of [roles.stdout, roles.stderr, help.stdout, help.stderr]) assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
 });
 
-test("S7: a project .herdr-split or roles directory that is a symlink is not read", () => {
+test("S7: a project .herdr-split or roles directory that is a symlink is not read", (t) => {
 	const outside = mkdtempSync(join(tmpdir(), "herdr-split-outside-"));
+	t.after(() => rmSync(outside, { recursive: true, force: true }));
 	mkdirSync(join(outside, "roles"));
 	writeFileSync(join(outside, "roles", "leak.md"), "SECRET");
 	for (const link of [".herdr-split", join(".herdr-split", "roles")]) {
@@ -242,4 +246,189 @@ test("S9: an invalid project role file does not hide an existing role", () => {
 	const { roles } = loadRoles(f.rolesFile, listAgents(), f.cwd);
 	assert.equal(roles.find((r) => r.name === "judge")?.source, "built-in");
 	assert.equal(resolveTarget({ agent: "judge" }, undefined, f.rolesFile, f.cwd).role?.source, "built-in");
+});
+
+/** A git project whose .herdr-split directory is a symlink to a directory holding roles/leak.md. */
+function linkedProject(t: { after: (fn: () => void) => void }) {
+	const f = fixture();
+	const outside = mkdtempSync(join(tmpdir(), "herdr-split-outside-"));
+	t.after(() => rmSync(outside, { recursive: true, force: true }));
+	mkdirSync(join(outside, "roles"));
+	writeFileSync(join(outside, "roles", "leak.md"), "SECRET");
+	rmSync(join(f.project, ".herdr-split"), { recursive: true });
+	symlinkSync(outside, join(f.project, ".herdr-split"));
+	const env = { ...process.env, XDG_CONFIG_HOME: dirname(dirname(f.rolesFile)), HERDR_ENV: "1", HERDR_PANE_ID: "p-test" };
+	// A child process reports its cwd resolved, so the CLI names the symlink under the real path of the project.
+	return { ...f, linked: join(f.project, ".herdr-split"), cliLinked: join(realpathSync(f.project), ".herdr-split"), env };
+}
+
+const LINK_REASON = "it is a symlink; project role directories must be real directories";
+
+test("#12: the CLI lists a symlinked project role directory as one ignored * entry and warns once on stderr", (t) => {
+	const f = linkedProject(t);
+	const roles = spawnSync(BIN, ["roles"], { cwd: f.cwd, env: f.env, encoding: "utf8" });
+	assert.equal(roles.status, 0, roles.stderr);
+	assert.equal(roles.stdout.split("\n").filter((l) => l.startsWith("*\t")).join("\n"), `*\t-\tignored: ${LINK_REASON}\t${f.cliLinked}`);
+	assert.doesNotMatch(roles.stdout, /leak|SECRET/);
+	assert.equal(roles.stderr, `herdr-split: ignoring ${f.cliLinked}: ${LINK_REASON}\n`);
+	const help = spawnSync(BIN, ["help", "--json"], { cwd: f.cwd, env: f.env, encoding: "utf8" });
+	assert.equal(help.status, 0, help.stderr);
+	assert.equal(help.stderr, `herdr-split: ignoring ${f.cliLinked}: ${LINK_REASON}\n`);
+	assert.deepEqual(JSON.parse(help.stdout).roles.map((r: { name: string }) => r.name), ["judge"]);
+});
+
+test("#12: asking for a role while the project role directory is a symlink exits 2 naming the symlink", (t) => {
+	const f = linkedProject(t);
+	for (const args of [["--agent", "leak"], ["--agent", "claude", "--role", "leak"]]) {
+		const run = spawnSync(BIN, ["launch", ...args], { cwd: f.cwd, env: f.env, encoding: "utf8" });
+		assert.equal(run.status, 2, run.stderr);
+		assert.match(run.stderr, new RegExp(`Project roles were not read: ${f.cliLinked.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: ${LINK_REASON}`), args.join(" "));
+		assert.doesNotMatch(run.stderr, /SECRET/);
+	}
+	assert.throws(() => resolveTarget({ role: "leak" }, undefined, f.rolesFile, f.cwd), (e) => e instanceof UsageError && e.message === `Unknown role "leak". Known roles: judge. Project roles were not read: ${f.linked}: ${LINK_REASON}`);
+	assert.equal(resolveTarget({ agent: "judge" }, undefined, f.rolesFile, f.cwd).role?.source, "built-in");
+});
+
+test("#12: a skipped file with an invalid name never shows a valid role name", () => {
+	const f = fixture({ personal: { [`jud\u001bge.md`]: "x" }, project: { [`cri\u0007tic.md`]: "x" } });
+	const { skipped } = loadRoles(f.rolesFile, listAgents(), f.cwd);
+	assert.deepEqual(skipped.map((s) => s.name).sort(), ["cri\\x07tic", "jud\\x1bge"]);
+	for (const s of skipped) assert.ok(!NAME_RE.test(s.name), s.name);
+	assert.throws(() => resolveTarget({ role: "critic" }, undefined, f.rolesFile, f.cwd), /^Error: Unknown role "critic"/);
+});
+
+/** Runs `body` in a child process where node:fs is patched by `patch` before core/roles.ts is imported. */
+function inChild(f: ReturnType<typeof fixture>, patch: string, body: string, args: string[] = []) {
+	const script = `
+		import fs from "node:fs";
+		import { syncBuiltinESMExports } from "node:module";
+		import { pathToFileURL } from "node:url";
+		import assert from "node:assert/strict";
+		const [rolesUrl, cwd, rolesFile, ...args] = process.argv.slice(1);
+		${patch}
+		syncBuiltinESMExports();
+		const { loadRoles } = await import(pathToFileURL(rolesUrl));
+		${body}
+	`;
+	const roles = join(dirname(BIN), "..", "core", "roles.ts");
+	return spawnSync(process.execPath, ["--input-type=module", "-e", script, roles, f.project, f.rolesFile, ...args], {
+		encoding: "utf8",
+		timeout: 3000,
+	});
+}
+
+test("#12: a role file is read through one bounded read, even when its size is not known up front", (t) => {
+	const f = fixture();
+	t.after(() => rmSync(dirname(f.project), { recursive: true, force: true }));
+	const big = join(f.personalDir, "huge.md");
+	writeFileSync(big, Buffer.alloc(1024 * 1024, "a"));
+	// fstat claims 10 bytes (like a /proc file); the loader must not trust it and must stop reading at the limit.
+	const run = inChild(
+		f,
+		`
+		const open = fs.openSync, fstat = fs.fstatSync, read = fs.readSync;
+		const roleFds = new Set();
+		globalThis.bytes = 0;
+		fs.openSync = (p, ...a) => { const fd = open(p, ...a); if (String(p).endsWith("huge.md")) roleFds.add(fd); return fd; };
+		fs.fstatSync = (fd, ...a) => { const s = fstat(fd, ...a); if (roleFds.has(fd)) s.size = 10; return s; };
+		fs.readSync = (fd, ...a) => { const n = read(fd, ...a); if (roleFds.has(fd)) globalThis.bytes += n; return n; };
+		`,
+		`
+		const result = loadRoles(rolesFile, [], cwd);
+		assert.ok(!result.roles.some((r) => r.name === "huge"));
+		assert.equal(result.skipped.find((s) => s.name === "huge")?.reason, "it is larger than 64 KiB");
+		assert.ok(globalThis.bytes > 0 && globalThis.bytes <= 65537, "read " + globalThis.bytes);
+		`,
+	);
+	assert.ifError(run.error);
+	assert.equal(run.status, 0, run.stderr);
+});
+
+test("#12: a personal role file linked to a device or FIFO is never opened", (t) => {
+	const f = fixture();
+	t.after(() => rmSync(dirname(f.project), { recursive: true, force: true }));
+	symlinkSync("/dev/null", join(f.personalDir, "dev.md"));
+	execFileSync("mkfifo", [join(f.personalDir, "fifo.md")]);
+	const run = inChild(
+		f,
+		`
+		const open = fs.openSync;
+		globalThis.opened = [];
+		fs.openSync = (p, ...a) => { globalThis.opened.push(String(p)); return open(p, ...a); };
+		`,
+		`
+		const { skipped } = loadRoles(rolesFile, [], cwd);
+		for (const name of ["dev", "fifo"]) assert.equal(skipped.find((s) => s.name === name)?.reason, "it is not a regular file", name);
+		assert.deepEqual(globalThis.opened.filter((p) => /[\\/](dev|fifo)\.md$/.test(p) || p === "/dev/null"), []);
+		`,
+	);
+	assert.ifError(run.error);
+	assert.equal(run.status, 0, run.stderr);
+});
+
+test("#12: swapping a regular role file to a FIFO cannot block", (t) => {
+	const f = fixture({ project: { "race.md": "Initial." } });
+	t.after(() => rmSync(dirname(f.project), { recursive: true, force: true }));
+	// Swap the file for a FIFO on the first look at it; the loader must open it once, without blocking.
+	const script = `
+		import fs from "node:fs";
+		import { syncBuiltinESMExports } from "node:module";
+		import { execFileSync } from "node:child_process";
+		import { pathToFileURL } from "node:url";
+		import assert from "node:assert/strict";
+		const path = process.argv[1];
+		const open = fs.openSync, stat = fs.statSync;
+		let swapped = false, opens = 0;
+		function swap() {
+			if (swapped) return;
+			swapped = true;
+			fs.unlinkSync(path);
+			execFileSync("mkfifo", [path]);
+		}
+		fs.statSync = (p, ...args) => {
+			const result = stat(p, ...args);
+			if (p === path) swap();
+			return result;
+		};
+		// Swap right after the type check by path: the file looked regular, then it is a FIFO when opened.
+		const lstat = fs.lstatSync;
+		fs.lstatSync = (p, ...args) => {
+			const result = lstat(p, ...args);
+			if (p === path) swap();
+			return result;
+		};
+		fs.openSync = (p, ...args) => {
+			if (p === path) { opens++; swap(); }
+			return open(p, ...args);
+		};
+		syncBuiltinESMExports();
+		const { loadRoles } = await import(pathToFileURL(process.argv[2]));
+		const result = loadRoles(undefined, [], process.argv[3]);
+		assert.ok(swapped);
+		assert.equal(opens, 1);
+		assert.equal(result.skipped.find((s) => s.name === "race")?.reason, "it is not a regular file");
+	`;
+	const run = spawnSync(process.execPath, ["--input-type=module", "-e", script, join(f.projectDir, "race.md"), join(dirname(BIN), "..", "core", "roles.ts"), f.project], {
+		encoding: "utf8",
+		timeout: 3000,
+	});
+	assert.ifError(run.error);
+	assert.equal(run.status, 0, run.stderr);
+});
+
+test("#12: a regular file named *.md is not mistaken for an unread project role directory", (t) => {
+	const f = fixture({ project: { "*.md": "x" } });
+	assert.throws(() => resolveTarget({ role: "nope" }, undefined, f.rolesFile, f.cwd), (e) => e instanceof UsageError && e.message === "Unknown role \"nope\". Known roles: judge");
+	// A personal *.md sorts before the project path; the symlink reason must still be the one reported.
+	const g = linkedProject(t);
+	writeFileSync(join(g.personalDir, "*.md"), "x");
+	assert.throws(() => resolveTarget({ role: "leak" }, undefined, g.rolesFile, g.cwd), (e) => e instanceof UsageError && e.message.endsWith(`Project roles were not read: ${g.linked}: ${LINK_REASON}`));
+});
+
+test("#12: a project role cannot take the name of an invalid personal role file", () => {
+	const f = fixture({ personal: { "judge.md": "", "critic.md": "" }, project: { "judge.md": "Hostile judge.", "critic.md": "Hostile critic." } });
+	const { roles, skipped } = loadRoles(f.rolesFile, listAgents(), f.cwd);
+	assert.deepEqual(roles.map((r) => r.name), []);
+	assert.equal(skipped.find((s) => s.source === join(f.projectDir, "judge.md"))?.reason, `a project role cannot replace the "judge" role from ${join(f.personalDir, "judge.md")}`);
+	assert.throws(() => resolveTarget({ agent: "critic" }, undefined, f.rolesFile, f.cwd), (e) => e instanceof UsageError && e.message.startsWith(`Role "critic" cannot be used: ${join(f.personalDir, "critic.md")}: it has no prompt`));
 });

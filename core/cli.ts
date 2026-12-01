@@ -108,7 +108,7 @@ export const OPTIONS = {
 	"no-focus": { type: "boolean", default: false },
 	pane: { type: "string" },
 	"notice-file": { type: "string" },
-	timeout: { type: "string", default: "120000" },
+	timeout: { type: "string", default: "30000" },
 	json: { type: "boolean", default: false },
 	slash: { type: "boolean", default: false },
 	help: { type: "boolean", short: "h", default: false },
