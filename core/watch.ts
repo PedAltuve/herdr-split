@@ -5,14 +5,16 @@
  *   link.json    the link record
  *   turns.jsonl  one `{seq, at, source, prompt, reply}` per finished source turn (data for the observer)
  *   notes/       one file per pending observer note (so a note is never rewritten or lost)
- *   lock         exclusive-create lock; every read-modify-write of the link holds it, and it is never held across herdr calls
+ *   lock          exclusive-create lock; every read-modify-write of the link holds it, and it is never held across herdr calls
+ *   announce.lock held by the one announce talking to herdr, so announces never overlap
  *
- * Announcing claims the turn range under the lock first and then talks to herdr, so a turn is never announced twice
- * and the lock stays short. A failed announce gives the claim back.
+ * Only one announce runs at a time and `announced` moves only after herdr accepted the pointer, so a failed announce
+ * leaves its turns pending. A send that finds an announce running leaves its turns to it: the runner checks for new
+ * turns after releasing announce.lock.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UsageError } from "./split.ts";
@@ -97,23 +99,28 @@ function reclaimIfStale(lock: string): void {
 	rmSync(aside, { force: true });
 }
 
-function withLock<T>(dir: string, fn: () => T): T {
-	if (!existsSync(join(dir, "link.json")) && !existsSync(join(dir, "notes"))) throw new Error("no such link");
-	const lock = join(dir, "lock");
-	const deadline = Date.now() + 20_000;
+/** Take an exclusive-create lock file; false when another live process still holds it after `waitMs`. */
+function acquire(lock: string, waitMs: number): boolean {
+	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
 			const fd = openSync(lock, "wx", 0o600);
 			writeFileSync(fd, String(process.pid));
 			closeSync(fd);
-			break;
+			return true;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
 			reclaimIfStale(lock);
-			if (Date.now() > deadline) throw new Error(`link is busy (lock ${lock})`);
+			if (Date.now() > deadline) return false;
 			sleep(20);
 		}
 	}
+}
+
+function withLock<T>(dir: string, fn: () => T): T {
+	if (!existsSync(join(dir, "link.json")) && !existsSync(join(dir, "notes"))) throw new Error("no such link");
+	const lock = join(dir, "lock");
+	if (!acquire(lock, 20_000)) throw new Error(`link is busy (lock ${lock})`);
 	try {
 		return fn();
 	} finally {
@@ -276,43 +283,66 @@ export function pointer(link: string, file: string, from: number, to: number): s
 export type Announced =
 	| { status: "sent"; from: number; to: number }
 	| { status: "nothing" }
+	| { status: "in-progress" }
 	| { status: "closed-link" }
 	| { status: "observer-gone" }
 	| { status: "error"; message: string };
 
-/** Announce the turns not yet announced. Never announces a turn twice; only `pane_not_found` closes the link. */
+/**
+ * Announce the turns not yet announced. Announces never overlap (announce.lock); a send that finds one running returns
+ * "in-progress" and the runner picks its turns up. Only `pane_not_found` closes the link.
+ */
 export function announce(link: string, run: Run = runHerdr): Announced {
 	const dir = linkDir(link);
-	const claim = update(link, (l) => {
-		if (l.closed) return "closed" as const;
-		if (l.seq <= l.announced) return "nothing" as const;
-		const claimed = { observer: l.observer, from: l.announced + 1, to: l.seq, before: l.announced };
-		l.announced = l.seq;
-		return claimed;
-	});
-	if (claim === "closed") return { status: "closed-link" };
-	if (claim === "nothing") return { status: "nothing" };
-	const giveBack = () =>
-		update(link, (l) => {
-			if (l.announced === claim.to) l.announced = claim.before;
-		});
+	readLink(dir);
+	const lock = join(dir, "announce.lock");
+	let result: Announced = { status: "nothing" };
+	for (;;) {
+		if (!acquire(lock, 0)) return result.status === "nothing" ? { status: "in-progress" } : result;
+		let next: Announced;
+		try {
+			next = announceOnce(link, dir, run);
+		} finally {
+			rmSync(lock, { force: true });
+		}
+		if (next.status !== "sent") return result.status === "sent" && next.status === "nothing" ? result : next;
+		result = result.status === "sent" ? { status: "sent", from: result.from, to: next.to } : next;
+		// Turns forwarded while we held announce.lock were left to us by their own send.
+		const l = readLink(dir);
+		if (l.closed || l.seq <= l.announced) return result;
+	}
+}
+
+/** One announce with announce.lock held: `announced` moves only after herdr accepted the pointer. */
+function announceOnce(link: string, dir: string, run: Run): Announced {
+	const l = readLink(dir);
+	if (l.closed) return { status: "closed-link" };
+	if (l.seq <= l.announced) return { status: "nothing" };
+	const from = l.announced + 1;
+	const to = l.seq;
 	const gone = (r: { stdout: string; stderr: string }) => `${r.stdout}${r.stderr}`.includes("pane_not_found");
-	const fail = (what: string, r: { code: number; stdout: string; stderr: string }): Announced => {
-		giveBack();
-		return { status: "error", message: `${what} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}` };
-	};
+	const fail = (what: string, r: { code: number; stdout: string; stderr: string }): Announced => ({
+		status: "error",
+		message: `${what} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`,
+	});
 	const markGone = (): Announced => {
-		update(link, (l) => {
-			if (l.announced === claim.to) l.announced = claim.before;
-			l.closed = true;
+		update(link, (u) => {
+			u.closed = true;
 		});
 		return { status: "observer-gone" };
 	};
-	const got = run(["pane", "get", claim.observer]);
-	if (got.code !== 0) return gone(got) ? markGone() : fail(`herdr pane get ${claim.observer}`, got);
-	const sent = run(["agent", "prompt", claim.observer, pointer(link, join(dir, "turns.jsonl"), claim.from, claim.to)]);
-	if (sent.code !== 0) return gone(sent) ? markGone() : fail(`herdr agent prompt ${claim.observer}`, sent);
-	return { status: "sent", from: claim.from, to: claim.to };
+	const got = run(["pane", "get", l.observer]);
+	if (got.code !== 0) return gone(got) ? markGone() : fail(`herdr pane get ${l.observer}`, got);
+	// Keep announce.lock fresh: a lock older than 30s counts as stale even when its holder is alive.
+	try {
+		utimesSync(join(dir, "announce.lock"), new Date(), new Date());
+	} catch {}
+	const sent = run(["agent", "prompt", l.observer, pointer(link, join(dir, "turns.jsonl"), from, to)]);
+	if (sent.code !== 0) return gone(sent) ? markGone() : fail(`herdr agent prompt ${l.observer}`, sent);
+	update(link, (u) => {
+		u.announced = Math.max(u.announced, to);
+	});
+	return { status: "sent", from, to };
 }
 
 export function addNote(link: string, from: string, text: string): void {

@@ -182,6 +182,28 @@ test("pane_not_found closes the link; any other herdr error leaves it open and u
 	assert.equal(sb.run(["watch", "send", "--link", "flaky"]).stdout, "announced turn 1 of link flaky\n");
 });
 
+test("a send while another announce is in flight leaves its turns to it; a failed announce never loses turns", () => {
+	const sb = sandbox();
+	sb.open("ov");
+	sb.turn("ov", 1);
+	const lock = join(sb.root, "ov", "announce.lock");
+	writeFileSync(lock, String(process.pid));
+	const busy = sb.run(["watch", "send", "--link", "ov"]);
+	assert.equal(busy.status, 0);
+	assert.equal(busy.stdout, "an announce is already running on link ov; it announces these turns when it finishes\n");
+	assert.equal(busy.stderr, "");
+	assert.equal(sb.prompts().length, 0);
+	assert.equal(JSON.parse(readFileSync(join(sb.root, "ov", "link.json"), "utf8")).announced, 0);
+
+	rmSync(lock);
+	sb.turn("ov", 2);
+	const failed = sb.run(["watch", "send", "--link", "ov"], { env: { FAKE_FAIL: "agent prompt" } });
+	assert.equal(failed.status, 1);
+	assert.equal(JSON.parse(readFileSync(join(sb.root, "ov", "link.json"), "utf8")).announced, 0);
+	assert.equal(existsSync(lock), false);
+	assert.equal(sb.run(["watch", "send", "--link", "ov"]).stdout, "announced turns 1-2 of link ov\n");
+});
+
 test("a missing herdr binary is a transient error, not a closed link", () => {
 	const sb = sandbox();
 	sb.open("nb");

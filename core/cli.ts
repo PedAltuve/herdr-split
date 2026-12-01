@@ -362,10 +362,11 @@ async function watch(values: Values, action: string | undefined): Promise<number
 			const r = announce(link());
 			if (r.status === "sent") console.log(`announced ${r.from === r.to ? `turn ${r.to}` : `turns ${r.from}-${r.to}`} of link ${link()}`);
 			else if (r.status === "nothing") console.log(`nothing to announce on link ${link()}`);
+			else if (r.status === "in-progress") console.log(`an announce is already running on link ${link()}; it announces these turns when it finishes`);
 			else if (r.status === "closed-link") console.error(`herdr-split: link ${link()} is closed`);
 			else if (r.status === "observer-gone") console.error(`herdr-split: the observer pane of link ${link()} no longer exists; link closed`);
 			else console.error(`herdr-split: ${r.message}; the link stays open`);
-			return r.status === "sent" || r.status === "nothing" ? 0 : 1;
+			return r.status === "sent" || r.status === "nothing" || r.status === "in-progress" ? 0 : 1;
 		}
 		case "drain":
 			process.stdout.write(drain(link()));
