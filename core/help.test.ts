@@ -51,7 +51,7 @@ test("help --json describes the public commands, their options and the agents", 
 	const doc = JSON.parse(r.stdout);
 	assert.equal(doc.name, "herdr-split");
 	assert.equal(doc.slashCommand, SLASH);
-	assert.deepEqual(doc.commands.map((c: { name: string }) => c.name), ["launch", "split", "agents", "roles", "help"]);
+	assert.deepEqual(doc.commands.map((c: { name: string }) => c.name), ["launch", "split", "agents", "roles", "help", "note"]);
 	const launch = doc.commands[0];
 	assert.ok(launch.synopsis.startsWith("herdr-split launch (--agent <name> | --role <name>) "));
 	assert.deepEqual(launch.options.find((o: { flag: string }) => o.flag === "--ratio"), { flag: "--ratio", value: "<0..1>", description: "Size of the new pane as a fraction of the calling pane.", default: "0.5", required: false });
@@ -80,11 +80,11 @@ test("an unknown or missing command prints the generated usage line and exits 2"
 	const unknown = run("frobnicate");
 	assert.equal(unknown.status, 2);
 	assert.equal(unknown.stdout, "");
-	assert.equal(unknown.stderr, 'herdr-split: Usage: herdr-split <launch|split|agents|roles|help> [options] (unknown command "frobnicate")\n');
+	assert.equal(unknown.stderr, 'herdr-split: Usage: herdr-split <launch|split|agents|roles|help|note> [options] (unknown command "frobnicate")\n');
 	const none = run();
 	assert.equal(none.status, 2);
 	assert.equal(none.stdout, "");
-	assert.equal(none.stderr, "herdr-split: Usage: herdr-split <launch|split|agents|roles|help> [options]\n");
+	assert.equal(none.stderr, "herdr-split: Usage: herdr-split <launch|split|agents|roles|help|note> [options]\n");
 });
 
 test("drift: the parser accepts exactly the options the table documents", () => {

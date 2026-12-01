@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
+import { addNote, announce, closeLink, drain, forward, listOpen, openLink, stateRoot } from "./watch.ts";
 import { lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, sourceAgentFor, type Role } from "./roles.ts";
 import {
@@ -109,6 +110,11 @@ export const OPTIONS = {
 	pane: { type: "string" },
 	"notice-file": { type: "string" },
 	timeout: { type: "string", default: "30000" },
+	link: { type: "string" },
+	observer: { type: "string" },
+	mode: { type: "string" },
+	from: { type: "string" },
+	text: { type: "string" },
 	json: { type: "boolean", default: false },
 	slash: { type: "boolean", default: false },
 	help: { type: "boolean", short: "h", default: false },
@@ -288,6 +294,62 @@ async function notify(values: Values): Promise<void> {
 	console.log(`notice submitted to ${values.pane}`);
 }
 
+/** Announce detached, so a source hook never waits for herdr; its output goes to the link's announce.log (owner-only). */
+function spawnAnnounce(link: string): void {
+	const fd = openSync(join(stateRoot(), link, "announce.log"), "a", 0o600);
+	spawn(process.execPath, [CLI, "watch", "send", "--link", link], { detached: true, stdio: ["ignore", fd, fd], env: process.env }).unref();
+}
+
+async function readStdin(): Promise<string> {
+	let text = "";
+	for await (const chunk of process.stdin) text += chunk;
+	return text;
+}
+
+/** Internal `watch <action>`: the link store behind /split --watch and the source adapters. */
+async function watch(values: Values, action: string | undefined): Promise<number> {
+	const link = () => required(values, "link");
+	switch (action) {
+		case "open": {
+			const opened = openLink({ link: values.link, observer: required(values, "observer"), source: required(values, "source-pane"), mode: values.mode });
+			console.log(JSON.stringify(opened));
+			return 0;
+		}
+		case "forward": {
+			let turn: { source?: unknown; prompt?: unknown; reply?: unknown };
+			try {
+				turn = JSON.parse(await readStdin());
+				if (turn === null || typeof turn !== "object" || Array.isArray(turn)) throw new Error("expected a JSON object");
+			} catch (e) {
+				throw new UsageError(`watch forward reads {"source","prompt","reply"} as JSON on stdin: ${(e as Error).message}`);
+			}
+			const done = forward(link(), turn);
+			if (done?.announce) spawnAnnounce(link());
+			return 0;
+		}
+		case "send": {
+			const r = announce(link());
+			if (r.status === "sent") console.log(`announced ${r.from === r.to ? `turn ${r.to}` : `turns ${r.from}-${r.to}`} of link ${link()}`);
+			else if (r.status === "nothing") console.log(`nothing to announce on link ${link()}`);
+			else if (r.status === "closed-link") console.error(`herdr-split: link ${link()} is closed`);
+			else if (r.status === "observer-gone") console.error(`herdr-split: the observer pane of link ${link()} no longer exists; link closed`);
+			else console.error(`herdr-split: ${r.message}; the link stays open`);
+			return r.status === "sent" || r.status === "nothing" ? 0 : 1;
+		}
+		case "drain":
+			process.stdout.write(drain(link()));
+			return 0;
+		case "close":
+			closeLink(link());
+			return 0;
+		case "list":
+			console.log(JSON.stringify(listOpen(values["source-pane"])));
+			return 0;
+		default:
+			throw new UsageError(`watch needs one of open|forward|send|drain|close|list${action ? ` (unknown action "${action}")` : ""}`);
+	}
+}
+
 /** `--prompt -x` is ambiguous to parseArgs; pass a single-dash value as `--prompt=-x`. Anything starting with `--` stays an option. */
 function joinPromptValue(argv: string[]): string[] {
 	const out: string[] = [];
@@ -319,6 +381,9 @@ export async function main(argv: string[]): Promise<number> {
 		else if (command === "split") await split(values);
 		else if (command === "pick") return await pick(values);
 		else if (command === "notify") await notify(values);
+		else if (command === "note") {
+			addNote(required(values, "link"), required(values, "from"), required(values, "text"));
+		} else if (command === "watch") return await watch(values, positionals[1]);
 		else if (command === "roles") {
 			const rolesFile = configFile("roles.json");
 			const { roles, skipped } = loadRoles(rolesFile, listAgents(configFile()));

@@ -162,6 +162,7 @@ herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --s
 herdr-split agents
 herdr-split roles
 herdr-split help [--json | --slash]
+herdr-split note --link <name> --from <name> --text <text>
 ```
 
 - `launch`: Split at a branch point the adapter already chose (Pi).
@@ -169,6 +170,7 @@ herdr-split help [--json | --slash]
 - `agents`: List the known agents and the command each one runs.
 - `roles`: List the known roles (name, agent, prompt, source), then the ignored role files and why.
 - `help`: Show this help, as JSON, or as the /split usage line.
+- `note`: Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.
 
 `--agent` is required unless `--role` is given; it may name an agent or a role. `--role` adds a role to an agent (alone, it uses the role's agent); `--name` names the split; `--prompt` sends the new agent an instruction (see [Prompt](#prompt)); `--args-from-transcript` (Claude Code, replaces `--agent`) reads all of these from the last `/split` in the transcript and cannot be combined with them. `--name` and `--role` can each be given once. A malformed `agents.json` or `roles.json` exits 2 with `Cannot read <path>: <reason>`.
 

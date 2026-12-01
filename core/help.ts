@@ -31,6 +31,11 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	json: { description: "Print the help as JSON for agents and scripts." },
 	slash: { description: "Print only the /split usage line with the known agents." },
 	help: { short: "-h", description: "Show this help (also after any command)." },
+	link: { value: "<name>", description: "Watch link; must match ^[a-z0-9][a-z0-9_-]{0,63}$." },
+	observer: { value: "<pane>", description: "Pane of the observer that watches the source conversation." },
+	mode: { value: "on-demand|every-turn", description: "When turns are announced to the observer. Default on-demand." },
+	from: { value: "<name>", description: "Who sends the note. Must match ^[a-z][a-z0-9_-]{0,31}$." },
+	text: { value: "<text>", description: "The note: one line, at most 2000 characters, no control characters and no `<`." },
 	"source-pane": { value: "<pane>", description: "Pane the conversation is split from." },
 	pane: { value: "<pane>", description: "Pane that receives the notice." },
 	"notice-file": { value: "<file>", description: "File holding the split notice." },
@@ -84,7 +89,20 @@ export const COMMANDS: CommandDoc[] = [
 		summary: "Show this help, as JSON, or as the /split usage line.",
 		options: [{ name: "json" }, { name: "slash" }, { name: "help" }],
 	},
+	{
+		name: "note",
+		synopsis: ["herdr-split note --link <name> --from <name> --text <text>"],
+		summary: "Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.",
+		options: [{ name: "link", required: true }, { name: "from", required: true }, { name: "text", required: true }],
+	},
 	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "source-pane" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }], internal: true },
+	{
+		name: "watch",
+		synopsis: [],
+		summary: "Watch links (open|forward|send|drain|close|list); used by /split --watch and the source adapters.",
+		options: [{ name: "link" }, { name: "observer" }, { name: "mode" }, { name: "source-pane" }],
+		internal: true,
+	},
 	{ name: "notify", synopsis: [], summary: "Submit the split notice once the agent is ready.", options: [{ name: "pane" }, { name: "notice-file" }, { name: "timeout" }, { name: "name" }], internal: true },
 ];
 
