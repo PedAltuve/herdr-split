@@ -7,11 +7,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
-import { addNote, announce, closeLink, drain, forward, listOpen, openLink, stateRoot } from "./watch.ts";
+import { addNote, announce, closeLink, drain, forward, listOpen, openLink, retentionDays, stateRoot, type Mode } from "./watch.ts";
 import { lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, sourceAgentFor, type Role } from "./roles.ts";
 import {
@@ -113,6 +114,7 @@ export const OPTIONS = {
 	link: { type: "string" },
 	observer: { type: "string" },
 	mode: { type: "string" },
+	watch: { type: "string" },
 	from: { type: "string" },
 	text: { type: "string" },
 	json: { type: "boolean", default: false },
@@ -170,8 +172,24 @@ function spawnNotify(pane: string, notice: string, name?: string): string {
 	return log;
 }
 
+/** The mode a split watches in: the --watch flag wins over the role's `watch:`; undefined means no watch. */
+function watchMode(values: Values, role: Role | undefined): Mode | undefined {
+	const flag = values.watch;
+	if (flag !== undefined && flag !== "on-demand" && flag !== "every-turn") throw new UsageError(`--watch must be on-demand or every-turn, got "${flag}"`);
+	return flag ?? role?.watch;
+}
+
+/** Link id for a watched split: its name when free, else the name plus a suffix; unnamed splits get a generated id. */
+function linkIdFor(name: string | undefined): string | undefined {
+	if (!name) return undefined;
+	return existsSync(join(stateRoot(), name)) ? `${name}-${randomBytes(2).toString("hex")}` : name;
+}
+
 async function launch(values: Values): Promise<void> {
 	const { agent: resolved, role, name } = target(values);
+	const mode = watchMode(values, role);
+	// A broken config.json is a config error: say so before a pane is opened.
+	if (mode) retentionDays();
 	const prompt = normalizePrompt(values.prompt);
 	const kind = sourceKind(values["source-kind"]);
 	const src = sourcePane(values["source-pane"]);
@@ -183,9 +201,21 @@ async function launch(values: Values): Promise<void> {
 	const plan = prepareTarget({ agent, session, cutId, branched: values.branched, outDir: outDir() });
 	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command: plan.command, ratio: ratio(values), focus: !values["no-focus"], name });
 	source ??= await sourceAgent(values, src, kind);
-	const notice = splitNotice({ sourcePane: src, sourceAgent: source, cwd, transcript: plan.transcript, name, role, prompt });
+	let watch: { link: string; mode: Mode } | undefined;
+	let watchError: string | undefined;
+	if (mode) {
+		try {
+			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode });
+			watch = { link: opened.link, mode: opened.mode };
+		} catch (error) {
+			// The pane is already open: the split goes on, without a link, and says so.
+			watchError = (error as Error).message;
+			console.error(`herdr-split: could not open the watch link: ${watchError}`);
+		}
+	}
+	const notice = splitNotice({ sourcePane: src, sourceAgent: source, cwd, transcript: plan.transcript, name, role, prompt, watch: watch !== undefined });
 	const log = spawnNotify(pane, notice, name);
-	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log }));
+	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log, ...(watch ? { watch } : {}), ...(watchError ? { watchError } : {}) }));
 }
 
 /** The agent, role, name and prompt typed after `/split`, read from the Claude Code transcript; never from the command line. */
@@ -197,12 +227,13 @@ function argsFromTranscript(values: Values, kind: SourceKind, file: string): Val
 	const args = lastSplitArgs(readSession(kind, file));
 	const agents = listAgents(configFile());
 	const roles = rolesWithWarnings(agents);
-	const usage = `usage: ${slashUsage(agents, roles)}`;
+	const usage = `usage: ${slashUsage(agents, roles, false)}`;
 	if (args === undefined) throw new UsageError(`The last user message in the Claude Code transcript is not a /split invocation\nherdr-split: ${usage}`);
 	if (!args.trim()) throw new UsageError(usage);
 	try {
 		const parsed = parseSplitCommand(args, agents, roles);
 		if (!parsed.agent) throw new UsageError("An agent or role is required");
+		if (parsed.watch) throw new UsageError("--watch is not supported from Claude Code yet");
 		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt };
 		target(next);
 		return next;
@@ -390,7 +421,7 @@ export async function main(argv: string[]): Promise<number> {
 			for (const s of skipped) console.error(`herdr-split: ignoring ${s.source}: ${s.reason}`);
 			// A role file's body is Markdown over several lines; roles.json and built-in prompts stay as they are.
 			const shown = (r: Role) => (r.source === "built-in" || r.source === rolesFile ? r.prompt : r.prompt.replace(/\s+/g, " ").trim());
-			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}`);
+			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}${r.watch ? `\twatch=${r.watch}` : ""}`);
 			for (const s of skipped) console.log(`${s.name}\t-\tignored: ${s.reason}\t${s.source}`);
 		} else if (command === "agents") {
 			for (const a of listAgents(configFile())) console.log(`${a.name}\t${a.exec}`);

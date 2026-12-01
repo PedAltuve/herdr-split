@@ -17,6 +17,7 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	agent: { value: "<name>", description: "Agent to start in the new pane (see `herdr-split agents`), or a role (see `herdr-split roles`). Required unless --role is given." },
 	role: { value: "<name>", description: "Role for the new split: its prompt tells the agent what to do. Without an agent, the role's agent (else the source agent) is used." },
 	name: { value: "<name>", description: "Name of the split: labels the pane and the agent, and the notice tells the agent. Must match ^[a-z][a-z0-9_-]{0,31}$." },
+	watch: { value: "on-demand|every-turn", description: "Make the new split observe this conversation (a watch link): turns are announced to it on `/split send` (on-demand) or after every finished turn (every-turn). Wins over a role's `watch:`." },
 	prompt: { value: "<text>", description: "Instruction for the new agent to act on now, sent with the split notice. One line (whitespace collapsed), at most 4000 characters." },
 	"prompt-file": { value: "<file>", description: "Internal: read the prompt from this file and delete it (how split hands the prompt to pick without typing it into a shell)." },
 	"args-from-transcript": { description: "Read the /split arguments (agent, role, --name, prompt) from the last /split in the Claude Code transcript instead of --agent/--role/--name/--prompt; invalid or empty arguments print the /split usage and exit 2." },
@@ -58,8 +59,8 @@ export const COMMANDS: CommandDoc[] = [
 		name: "launch",
 		synopsis: [
 			"herdr-split launch (--agent <name> | --role <name>) --source-kind pi|claude --session <file> --cut <id>",
-			"                   [--branched <file>] [--name <name>] [--prompt <text>] [--source-agent <name>]",
-			"                   [--ratio 0.5] [--no-focus]",
+			"                   [--branched <file>] [--name <name>] [--watch on-demand|every-turn] [--prompt <text>]",
+			"                   [--source-agent <name>] [--ratio 0.5] [--no-focus]",
 		],
 		summary: "Split at a branch point the adapter already chose (Pi).",
 		options: [
@@ -68,6 +69,7 @@ export const COMMANDS: CommandDoc[] = [
 			{ name: "session", required: true },
 			{ name: "cut", required: true },
 			{ name: "branched" },
+			{ name: "watch" },
 			...SPLIT_OPTIONS,
 		],
 	},
@@ -124,11 +126,11 @@ export function usageLine(): string {
 	return `Usage: herdr-split <${PUBLIC.map((c) => c.name).join("|")}> [options]`;
 }
 
-/** How to call /split from an agent, with the agents that can be split into. */
-export function slashUsage(agents: Agent[], roles: Role[]): string {
+/** How to call /split from an agent, with the agents that can be split into. `watch: false` leaves out the watch options, for adapters without watch support. */
+export function slashUsage(agents: Agent[], roles: Role[], watch = true): string {
 	const agentList = agents.map((a) => a.name).join("|");
 	const roleList = roles.map((r) => r.name).join("|");
-	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>] [<prompt>] (agents: ${agentList}; roles: ${roleList})`;
+	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>]${watch ? " [--watch[=every-turn]]" : ""} [<prompt>]${watch ? " | /split send [<name>] | /split unwatch [<name>]" : ""} (agents: ${agentList}; roles: ${roleList})`;
 }
 
 function flag(name: string): string {
@@ -178,6 +180,6 @@ export function helpJson(agents: Agent[], roles: Role[]) {
 			}),
 		})),
 		agents: agents.map((a) => ({ name: a.name, exec: a.exec, format: a.format })),
-		roles: roles.map((r) => ({ name: r.name, agent: r.agent, prompt: r.prompt, source: r.source })),
+		roles: roles.map((r) => ({ name: r.name, agent: r.agent, watch: r.watch, prompt: r.prompt, source: r.source })),
 	};
 }

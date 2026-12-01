@@ -11,7 +11,7 @@ import { listRoles } from "./roles.ts";
 import { listAgents } from "./split.ts";
 
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
-const SLASH = "/split <aider|claude|codex|gentle|pi|judge> [<role>] [--name <name>] [<prompt>] (agents: aider|claude|codex|gentle|pi; roles: judge)";
+const SLASH = "/split <aider|claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: aider|claude|codex|gentle|pi; roles: judge)";
 const README = fileURLToPath(new URL("../README.md", import.meta.url));
 
 /** Run the CLI with a config dir that adds one agent. */
@@ -190,4 +190,20 @@ test("S6: help, help --json and the README document --prompt and --args-from-tra
 test("the split notice waits 30 s by default for the new agent to be ready", () => {
 	assert.equal(OPTIONS.timeout.default, "30000");
 	assert.equal(optionDoc("timeout").default, "30000");
+});
+
+test("S1/S10: help, help --json and the README document --watch, send, unwatch, note and the retention config", () => {
+	const text = run("help").stdout;
+	assert.match(text, /--watch on-demand\|every-turn +Make the new split observe this conversation/);
+	assert.match(text, /\[--watch on-demand\|every-turn\]/);
+	assert.match(text, /\/split <.*> \[<role>\] \[--name <name>\] \[--watch\[=every-turn\]\] \[<prompt>\] \| \/split send \[<name>\] \| \/split unwatch \[<name>\] \(agents:/);
+	const doc = JSON.parse(run("help", "--json").stdout);
+	assert.ok(doc.commands[0].options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"));
+	assert.ok(!doc.commands.find((c: { name: string }) => c.name === "split").options.some((o: { flag: string }) => o.flag === "--watch"));
+	const readme = readFileSync(README, "utf8");
+	assert.match(readme, /^## Watch$/m);
+	const watch = readme.split("\n## Watch\n")[1]!.split("\n## ")[0]!;
+	for (const word of ["--watch", "--watch=every-turn", "/split send", "/split unwatch", "herdr-split note", "watch:", "retentionDays", "config.json", "on-demand", "reserved"]) assert.ok(watch.includes(word), `README Watch misses ${word}`);
+	assert.match(readme, /`watch`/);
+	assert.match(readme.split("### Role files")[1]!, /front-matter takes `agent` and `watch`/);
 });

@@ -53,6 +53,12 @@ export function splitCommandInfo(configFile: string | undefined, rolesFile?: str
 	};
 }
 
+/** `/split send` and `/split unwatch`: their completion descriptions. */
+const SUBCOMMANDS: Record<string, string> = {
+	send: "Announce the turns not announced yet to the observer",
+	unwatch: "Close a watch link",
+};
+
 /** First word: agents and roles; second word (after an agent): roles. A role's description is where it comes from. */
 export function agentCompletions(prefix: string, configFile?: string, rolesFile?: string, cwd?: string): { value: string; label: string; description?: string }[] | null {
 	const { agents, roles } = hints(configFile, rolesFile, cwd);
@@ -60,10 +66,10 @@ export function agentCompletions(prefix: string, configFile?: string, rolesFile?
 	const last = words.pop()!;
 	const before = words.filter(Boolean);
 	let names: string[];
-	if (before.length === 0) names = [...agents.map((a) => a.name), ...roles.map((r) => r.name)];
+	if (before.length === 0) names = [...agents.map((a) => a.name), ...roles.map((r) => r.name), ...Object.keys(SUBCOMMANDS)];
 	else if (before.length === 1 && agents.some((a) => a.name === before[0])) names = roles.map((r) => r.name);
 	else return null;
-	const source = (n: string) => roles.find((r) => r.name === n && !agents.some((a) => a.name === n))?.source;
+	const source = (n: string) => SUBCOMMANDS[n] ?? roles.find((r) => r.name === n && !agents.some((a) => a.name === n))?.source;
 	const items = names.filter((n) => n.startsWith(last)).map((n) => ({ value: [...before, n].join(" "), label: n, description: source(n) }));
 	return items.length ? items : null;
 }
@@ -79,13 +85,64 @@ export interface SplitDeps {
 	select(title: string, options: string[]): Promise<string | undefined>;
 	notify(msg: string, level: "info" | "error"): void;
 	branch(sessionFile: string, cutId: string): string;
-	launch(args: string[]): Promise<{ pane: string; command: string; agent?: string }>;
+	launch(args: string[]): Promise<{ pane: string; command: string; agent?: string; watch?: { link: string; mode: string }; watchError?: string }>;
+	/** Runs `herdr-split <args>` (the `watch` commands behind send and unwatch). */
+	cli(args: string[]): Promise<{ code: number; out: string; err: string }>;
+}
+
+interface OpenLink {
+	link: string;
+	name?: string;
+	observer: string;
+	mode: string;
+}
+
+const withoutPrefix = (text: string) => text.trim().replace(/^herdr-split: /, "");
+
+/** The link a `/split send|unwatch [<name>]` is about: the named one, the only one, or the one the user picks. */
+async function chooseLink(deps: SplitDeps, name: string | undefined): Promise<OpenLink | undefined> {
+	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!]);
+	if (listed.code !== 0) throw new Error(withoutPrefix(listed.err || listed.out));
+	const links = (JSON.parse(listed.out) as OpenLink[]).filter((l) => name === undefined || l.name === name || l.link === name);
+	if (links.length === 0) {
+		deps.notify(name === undefined ? "No watch link is open for this conversation. Start one with /split <agent> --watch." : `No open watch link named "${name}" for this conversation.`, "error");
+		return undefined;
+	}
+	if (links.length === 1) return links[0];
+	const label = (l: OpenLink) => `${l.name ?? l.link} (pane ${l.observer}, ${l.mode})`;
+	const picked = await deps.select("Which watch link?", links.map(label));
+	const chosen = links.find((l) => label(l) === picked);
+	if (!chosen) deps.notify("Cancelled.", "info");
+	return chosen;
+}
+
+/** `/split send [<name>]` announces the pending turns; `/split unwatch [<name>]` closes the link (the observer pane stays). */
+async function runWatchCommand(command: "send" | "unwatch", words: string[], deps: SplitDeps): Promise<void> {
+	if (words.length > 1) {
+		deps.notify(`/split ${command} takes at most one name`, "error");
+		return;
+	}
+	const chosen = await chooseLink(deps, words[0]);
+	if (!chosen) return;
+	if (command === "send") {
+		const r = await deps.cli(["watch", "send", "--link", chosen.link]);
+		deps.notify(withoutPrefix(r.code === 0 ? r.out : r.err || r.out), r.code === 0 ? "info" : "error");
+		return;
+	}
+	const r = await deps.cli(["watch", "close", "--link", chosen.link]);
+	if (r.code !== 0) deps.notify(`Could not close watch link ${chosen.name ?? chosen.link}: ${withoutPrefix(r.err || r.out)}. The link stays open.`, "error");
+	else deps.notify(`Watch link ${chosen.name ?? chosen.link} closed. The observer pane ${chosen.observer} stays open.`, "info");
 }
 
 export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 	try {
 		if (deps.env.HERDR_ENV !== "1" || !deps.env.HERDR_PANE_ID) {
 			deps.notify("/split needs Herdr: run Pi inside a Herdr pane.", "error");
+			return;
+		}
+		const words = args.trim().split(/\s+/).filter(Boolean);
+		if (words[0] === "send" || words[0] === "unwatch") {
+			await runWatchCommand(words[0], words.slice(1), deps);
 			return;
 		}
 		let parsed;
@@ -136,9 +193,23 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		const launchArgs = ["launch", "--agent", first, ...(parsed.role ? ["--role", parsed.role] : []), "--source-kind", "pi", "--session", deps.sessionFile, "--cut", turn.cutId];
 		if (piFormat) launchArgs.push("--branched", deps.branch(deps.sessionFile, turn.cutId));
 		if (parsed.name) launchArgs.push("--name", parsed.name);
+		if (parsed.watch) launchArgs.push("--watch", parsed.watch);
 		if (parsed.prompt) launchArgs.push("--prompt", parsed.prompt);
-		const { pane, agent } = await deps.launch(launchArgs);
-		deps.notify(`Split opened in pane ${pane} with ${agent ?? resolved.agent?.name ?? parsed.role ?? first}.`, "info");
+		const { pane, agent, watch, watchError } = await deps.launch(launchArgs);
+		const opened = `Split opened in pane ${pane} with ${agent ?? resolved.agent?.name ?? parsed.role ?? first}`;
+		if (watchError) {
+			deps.notify(`${opened}, but the watch link could not be opened: ${watchError}`, "error");
+			return;
+		}
+		// The split's name is what `/split send <name>` takes; an unnamed one is addressed by position.
+		const named = parsed.name ?? resolved.role?.name;
+		const who = named ? ` ${named}` : "";
+		const watching = !watch
+			? ""
+			: watch.mode === "every-turn"
+				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
+				: ` Watching (on-demand): /split send${who} announces the new turns; /split unwatch${who} stops it.`;
+		deps.notify(`${opened}.${watching}`, "info");
 	} catch (error) {
 		deps.notify(`/split failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 	}

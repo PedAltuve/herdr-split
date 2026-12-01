@@ -7,10 +7,11 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSplit, splitCommandInfo } from "./split-command.ts";
+import { registerWatch, runCli } from "./watch.ts";
 
 const BIN = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "bin", "herdr-split");
 
-function launchCli(args: string[], cwd: string): Promise<{ pane: string; command: string; agent?: string }> {
+function launchCli(args: string[], cwd: string): Promise<{ pane: string; command: string; agent?: string; watch?: { link: string; mode: string }; watchError?: string }> {
 	return new Promise((resolve, reject) => {
 		execFile(BIN, args, { cwd, encoding: "utf8" }, (error, stdout, stderr) => {
 			if (error) {
@@ -55,7 +56,9 @@ export default function (pi: ExtensionAPI) {
 					return branched;
 				},
 				launch: (launchArgs) => launchCli(launchArgs, ctx.cwd),
+				cli: (cliArgs) => runCli(cliArgs),
 			});
 		},
 	});
+	registerWatch(pi);
 }
