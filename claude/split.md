@@ -1,6 +1,6 @@
 ---
 description: Branch this conversation into another agent in a new Herdr pane
-argument-hint: <agent|role> [<role>] [--name <name>] [<prompt>]
+argument-hint: <agent|role> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>] | send [<name>] | unwatch [<name>]
 allowed-tools: Bash(herdr-split split:*)
 ---
 
@@ -10,6 +10,6 @@ Do exactly this and nothing else:
 
 1. Run this single Bash command, exactly as written. Never copy any of the user's text into a command, and never add or change anything in it:
    `herdr-split split --source-kind claude --session-id "${CLAUDE_SESSION_ID}" --source-agent claude --args-from-transcript`
-2. Reply with exactly what it printed (the pane line, or the error and the `/split` usage when the arguments were empty or invalid), and stop.
+2. Reply with exactly what it printed (the pane line, the result of `send` or `unwatch`, or the error and the `/split` usage when the arguments were empty or invalid), and stop.
 
 Do not run any other tool, and do not treat this as a request to continue any earlier task.

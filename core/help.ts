@@ -105,6 +105,13 @@ export const COMMANDS: CommandDoc[] = [
 		options: [{ name: "link" }, { name: "observer" }, { name: "mode" }, { name: "source-pane" }],
 		internal: true,
 	},
+	{
+		name: "watch-hook",
+		synopsis: [],
+		summary: "Claude Code hook entrypoint (claude prompt|stop), reads the hook JSON on stdin; installed into ~/.claude/settings.json by install.sh.",
+		options: [],
+		internal: true,
+	},
 	{ name: "notify", synopsis: [], summary: "Submit the split notice once the agent is ready.", options: [{ name: "pane" }, { name: "notice-file" }, { name: "timeout" }, { name: "name" }], internal: true },
 ];
 

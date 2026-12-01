@@ -432,7 +432,7 @@ const hi = { type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: "
 const fromTranscript = (sb: ReturnType<typeof sandbox>, rows: unknown[], ...extra: string[]) =>
 	spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript", ...extra], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome(sb, rows) }, encoding: "utf8" });
 
-const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [<prompt>] (agents: claude|codex|gentle|pi; roles: judge)";
+const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: claude|codex|gentle|pi; roles: judge)";
 
 const NOT_SPLIT = "The last user message in the Claude Code transcript is not a /split invocation";
 
@@ -549,7 +549,8 @@ test("S3: --args-from-transcript with a plain /split gentle behaves as before (n
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
 	assert.deepEqual(sb.readCalls().map((c) => c.slice(0, 2).join(" ")), ["pane layout", "pane split", "pane run"]);
-	assert.doesNotMatch(sb.readCalls()[2]![3]!, /--prompt|--name|--role/);
+	assert.doesNotMatch(sb.readCalls()[2]![3]!, /--prompt|--name|--role|--watch|--link/);
+	assert.deepEqual(watchList(sb), []);
 });
 
 test("S3: empty arguments print the slash usage, exit 2, touch no pane", () => {
@@ -965,4 +966,134 @@ test("S1: roles shows a role's watch mode as a fifth field only when it sets one
 	assert.equal(lines.find((l) => l[0] === "judge")!.length, 4);
 	const json = JSON.parse(spawnSync(BIN, ["help", "--json"], { env: sb.env, encoding: "utf8" }).stdout);
 	assert.equal(json.roles.find((r: { name: string }) => r.name === "obs").watch, "every-turn");
+});
+
+// ---- Claude Code as a watch source (T3): /split --watch, send and unwatch through --args-from-transcript ----
+
+test("S1/S7: Claude /split --watch opens a link named after the split: observer = new pane, source = the Claude pane", () => {
+	const sb = sandbox();
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --name rev --watch")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
+	assert.deepEqual(watchList(sb).map((l: Record<string, unknown>) => [l.link, l.name, l.observer, l.source, l.mode]), [["rev", "rev", "w1:p7", "w1:p1", "on-demand"]]);
+	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--source-agent' 'claude' '--watch' 'on-demand'/);
+});
+
+test("S1/S7: --watch=every-turn and a role's watch: work from Claude; the flag wins", () => {
+	const sb = sandbox();
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --name rev --watch=every-turn")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.match(res.stdout, / Watching \(every-turn\): each finished turn is announced; \/split unwatch rev stops it\.\n$/);
+	assert.equal(watchList(sb)[0].mode, "every-turn");
+	const sb2 = sandbox();
+	mkdirSync(join(sb2.dir, "cfg", "herdr-split", "roles"), { recursive: true });
+	writeFileSync(join(sb2.dir, "cfg", "herdr-split", "roles", "obs.md"), "---\nwatch: every-turn\n---\nObserve the source.\n");
+	assert.equal(fromTranscript(sb2, [hi, slashEntry("s1", "u", "obs")]).status, 0);
+	assert.deepEqual(watchList(sb2).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+	const sb3 = sandbox();
+	mkdirSync(join(sb3.dir, "cfg", "herdr-split", "roles"), { recursive: true });
+	writeFileSync(join(sb3.dir, "cfg", "herdr-split", "roles", "obs.md"), "---\nwatch: every-turn\n---\nObserve the source.\n");
+	assert.equal(fromTranscript(sb3, [hi, slashEntry("s1", "u", "obs --watch")]).status, 0);
+	assert.equal(watchList(sb3)[0].mode, "on-demand");
+});
+
+test("S1: an unnamed Claude watch gets a generated link id; a broken config.json exits 2 before any pane operation", () => {
+	const sb = sandbox();
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --watch")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.match(res.stdout, / Watching \(on-demand\): \/split send announces the new turns; \/split unwatch stops it\.\n$/);
+	assert.match(watchList(sb)[0].link, /^w-[0-9a-f]{8}$/);
+	const bad = sandbox();
+	writeConfig(bad, "config.json", { watch: { retentionDays: "x" } });
+	const r = fromTranscript(bad, [hi, slashEntry("s1", "u", "gentle --watch")]);
+	assert.equal(r.status, 2);
+	assert.match(r.stderr, /^herdr-split: Cannot read .*config\.json/);
+	assert.deepEqual(bad.readCalls(), []);
+});
+
+test("S1: a link that cannot be opened is reported and the Claude split still starts", () => {
+	const sb = sandbox();
+	const blocker = join(sb.dir, "blocker");
+	writeFileSync(blocker, "x");
+	const res = spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, XDG_STATE_HOME: blocker, CLAUDE_CONFIG_DIR: claudeHome(sb, [hi, slashEntry("s1", "u", "gentle --watch")]) }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.match(res.stderr, /^herdr-split: could not open the watch link: /);
+	assert.match(res.stdout, /^herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose\. The watch link could not be opened: \S.*\n$/);
+});
+
+test("S1: pick --watch tells the new agent it is watching", async () => {
+	const sb = sandbox();
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir);
+	writeFileSync(join(bindir, "fzf"), "#!/bin/sh\ncat >/dev/null\nprintf '1\\t1. build it\\n'\n", { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	const session = piSession(sb.dir);
+	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	const run = await until(() => runs(sb)[0]);
+	assert.match(run[3]!, /You are watching the source conversation/);
+});
+
+/** An open link from this pane to w1:p7 with one finished turn. */
+function openLinkFor(sb: ReturnType<typeof sandbox>, link: string): void {
+	const opened = spawnSync(BIN, ["watch", "open", "--link", link, "--observer", "w1:p7", "--source-pane", "w1:p1"], { env: sb.env, encoding: "utf8" });
+	assert.equal(opened.status, 0, opened.stderr);
+	const sent = spawnSync(BIN, ["watch", "forward", "--link", link], { env: sb.env, input: JSON.stringify({ source: "claude", prompt: "p", reply: "r" }), encoding: "utf8" });
+	assert.equal(sent.status, 0, sent.stderr);
+}
+
+test("S3/S7: /split send from Claude announces the pending turns of the only link, without picking a branch point", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	const res = fromTranscript(sb, [slashEntry("s1", null, "send")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	assert.equal(res.stdout, "announced turn 1 of link rev\n");
+	assert.deepEqual(sb.readCalls().map((c) => c.slice(0, 2).join(" ")), ["pane get", "agent prompt"]);
+	assert.equal(fromTranscript(sb, [slashEntry("s1", null, "send rev")]).stdout, "nothing to announce on link rev\n");
+});
+
+test("S3/S4: send and unwatch with several links and no name print the names and exit 1; a name or none-open is explained", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	openLinkFor(sb, "obs");
+	for (const command of ["send", "unwatch"]) {
+		const res = fromTranscript(sb, [slashEntry("s1", null, command)]);
+		assert.equal(res.status, 1);
+		assert.equal(res.stdout, "");
+		assert.equal(res.stderr, `herdr-split: Several watch links are open: obs, rev. Run /split ${command} <name> with one of these names.\n`);
+	}
+	assert.equal(sb.readCalls().length, 0);
+	const named = fromTranscript(sb, [slashEntry("s1", null, "send obs")]);
+	assert.equal(named.status, 0, named.stderr);
+	assert.equal(named.stdout, "announced turn 1 of link obs\n");
+	const unknown = fromTranscript(sb, [slashEntry("s1", null, "send nope")]);
+	assert.equal(unknown.status, 1);
+	assert.equal(unknown.stderr, 'herdr-split: No open watch link named "nope" for this conversation.\n');
+	const empty = sandbox();
+	const none = fromTranscript(empty, [slashEntry("s1", null, "unwatch")]);
+	assert.equal(none.status, 1);
+	assert.equal(none.stderr, "herdr-split: No watch link is open for this conversation. Start one with /split <agent> --watch.\n");
+	const extra = fromTranscript(empty, [slashEntry("s1", null, "send a b")]);
+	assert.equal(extra.status, 2);
+	assert.equal(extra.stderr, "herdr-split: /split send takes at most one name\n");
+});
+
+test("S4/S7: /split unwatch from Claude closes the link and leaves the observer pane open", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	const res = fromTranscript(sb, [slashEntry("s1", null, "unwatch rev")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stdout, "Watch link rev closed. The observer pane w1:p7 stays open.\n");
+	assert.deepEqual(watchList(sb), []);
+	assert.deepEqual(sb.readCalls(), []);
+});
+
+test("S3: /split send from Claude outside a Herdr pane exits 2 like every split", () => {
+	const sb = sandbox();
+	const res = spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, HERDR_ENV: "0", CLAUDE_CONFIG_DIR: claudeHome(sb, [slashEntry("s1", null, "send")]) }, encoding: "utf8" });
+	assert.equal(res.status, 2);
+	assert.equal(res.stderr, "herdr-split: herdr-split must run inside a Herdr pane (HERDR_ENV=1)\n");
 });
