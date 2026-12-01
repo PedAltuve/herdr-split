@@ -1,0 +1,10 @@
+{
+	"hooks": {
+		"UserPromptSubmit": [
+			{ "hooks": [{ "type": "command", "command": "node /home/pedro/herdr-split/spike/watch/claude-hook.ts prompt" }] }
+		],
+		"Stop": [
+			{ "hooks": [{ "type": "command", "command": "node /home/pedro/herdr-split/spike/watch/claude-hook.ts stop", "async": true }] }
+		]
+	}
+}
