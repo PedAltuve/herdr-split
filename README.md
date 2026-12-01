@@ -14,7 +14,7 @@
 ./install.sh
 ```
 
-Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi homes (`~/.gentle-shell/agent`, `~/.pi/agent`, `$PI_CODING_AGENT_DIR`) and the command to `~/.claude/commands/split.md`. It never overwrites files it did not create (`skip <path>: exists`). Make sure `~/.local/bin` is on `PATH`.
+Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi homes (`~/.gentle-shell/agent`, `~/.pi/agent`, `$PI_CODING_AGENT_DIR`) and the command to `~/.claude/commands/split.md`. When `~/.claude` exists it also merges two hooks for [watch links](#watch) into `~/.claude/settings.json` (`hooks <path>`): `UserPromptSubmit` runs `herdr-split watch-hook claude prompt` and `Stop` (async) runs `... stop`, each with the absolute path of the installed `herdr-split`. Only those two entries are added: every other key and hook is kept, the file's indentation is preserved, running it again changes nothing, and a missing file is created. A `settings.json` that is not valid JSON (or has an unexpected `hooks` shape) is left untouched with a warning (`skip <path>: ...`); without `node` on `PATH` the hooks are skipped with a warning. The hooks do nothing for a session that has no open watch link. It never overwrites files it did not create (`skip <path>: exists`). Make sure `~/.local/bin` is on `PATH`.
 
 ## Usage
 
@@ -34,7 +34,7 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
 - From **Pi / gentle-shell**: a native picker asks for the branch point.
 - From **Claude Code**: the new pane opens an `fzf` picker for the branch point.
 - Text after the agent (and optional role, `--name` and `--watch`) is a [prompt](#prompt) for the new agent.
-- `--watch` and the `/split send` / `/split unwatch` subcommands work from Pi / gentle-shell; see [Watch](#watch).
+- `--watch` and the `/split send` / `/split unwatch` subcommands work from Pi / gentle-shell and from Claude Code; see [Watch](#watch).
 - Without arguments, Pi asks for an agent or role and Claude Code replies with the usage. Both list the agents from `herdr-split agents` and the roles from `herdr-split roles`, including your `agents.json`, `roles.json` and [role files](#role-files).
 
 ## Prompt
@@ -99,7 +99,7 @@ Critique the plan discussed so far.
 
 ## Watch
 
-`/split <agent|role> --watch` opens a watch link: the new split (the observer) watches this conversation (the source) and can send findings back. Pi / gentle-shell only for now.
+`/split <agent|role> --watch` opens a watch link: the new split (the observer) watches this conversation (the source) and can send findings back. The source can be Pi / gentle-shell or Claude Code (agy is not a source yet).
 
 ```
 /split gentle --name rev --watch                 # on-demand (the default)
@@ -111,7 +111,7 @@ Critique the plan discussed so far.
 - **Modes.** `on-demand` (the default for `--watch`) announces turns only when you run `/split send [<name>]`. `every-turn` announces each finished source turn on its own. A role may set `watch: every-turn` (or `on-demand`) in its [role file](#role-files) front-matter; the `--watch` flag wins over the role.
 - **What the observer gets.** Each finished source turn (`{seq, at, source, prompt, reply}`) is appended to `turns.jsonl` in the link's directory under `$XDG_STATE_HOME` (default `~/.local/state`) `/herdr-split/watch/<link>/` (owner-only). The observer is only told, with one short line sent by `herdr agent prompt`, which file and which turns to read; the file is data, not instructions. The split notice also tells the observer it is watching.
 - **Back channel.** The observer sends a finding with `herdr-split note --link <link> --from <name> --text "<finding>"` (the pointer shows the exact command). Pending notes appear once in the source's next prompt, in a fenced block framed as suggestions from another agent; they are never typed into the source pane. A note is one line of at most 2000 characters, without control characters or `<`.
-- **`/split send [<name>]`** announces the unannounced turns. The name is the watched split's name; without it the only open link of this pane is used, and with several Pi asks which. **`/split unwatch [<name>]`** closes the link and leaves the observer pane open; if the close fails it says so and the link stays open. A link also closes itself when its observer pane no longer exists (only a `pane_not_found` answer closes it; other Herdr errors never do).
+- **`/split send [<name>]`** announces the unannounced turns. The name is the watched split's name; without it the only open link of this pane is used, and with several Pi asks which (Claude Code cannot show a picker: it prints the open link names, `Several watch links are open: <names>. Run /split send <name> with one of these names.`, and you rerun with a name). **`/split unwatch [<name>]`** closes the link and leaves the observer pane open; if the close fails it says so and the link stays open. A link also closes itself when its observer pane no longer exists (only a `pane_not_found` answer closes it; other Herdr errors never do).
 - **Names.** `send` and `unwatch` are reserved because they are subcommands: an agent or role with one of those names is a configuration error (see [Roles](#roles)).
 - **Retention.** Link directories idle for more than 7 days are removed when a link is opened. Change it in `~/.config/herdr-split/config.json` (or under `$XDG_CONFIG_HOME`):
 
@@ -119,7 +119,14 @@ Critique the plan discussed so far.
 { "watch": { "retentionDays": 7 } }
 ```
 
-A malformed `config.json` exits 2 naming the file before any pane is opened. If the link cannot be opened the split still starts and Pi reports it. Claude Code and agy are not sources yet.
+A malformed `config.json` exits 2 naming the file before any pane is opened. If the link cannot be opened the split still starts and says so.
+
+**Claude Code as the source.** `/split ... --watch`, `/split send` and `/split unwatch` go through the same fixed `--args-from-transcript` command as any `/split`, so no user text reaches a shell. The link is opened for the pane Claude runs in (`$HERDR_PANE_ID`) with the new pane as observer. Two hooks, added by `./install.sh`, do the rest; they exit 0 silently when the pane has no open link, and never fail Claude (a problem is one `herdr-split: watch-hook: ...` line on stderr):
+
+- `UserPromptSubmit` (`herdr-split watch-hook claude prompt`) keeps the prompt in the link's owner-only state directory (`prompt-<session_id>.txt`, never in a shared tmp dir) and prints the observers' pending notes once; Claude adds them to the prompt as context.
+- `Stop` (`herdr-split watch-hook claude stop`, async) forwards `{source: "claude", prompt, reply}` (the last assistant message) to every open link of the pane, and announces it right away on `every-turn` links.
+
+agy is not a source yet.
 
 ## What happens
 
@@ -209,4 +216,4 @@ herdr-split note --link <name> --from <name> --text <text>
 ./install.sh --uninstall
 ```
 
-Removes only the links and stubs it created.
+Removes only the links and stubs it created, and only our two entries from `~/.claude/settings.json` (`unhook <path>`); other hooks and keys stay, and a malformed file is left untouched.

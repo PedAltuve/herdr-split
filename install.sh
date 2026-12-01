@@ -55,8 +55,92 @@ for dir in "$HOME/.gentle-shell/agent" "$HOME/.pi/agent" "${PI_CODING_AGENT_DIR:
 	stub_file "$dir/extensions/split/index.ts"
 done
 
+# Claude Code hooks (watch links): merge only our two entries into ~/.claude/settings.json.
+claude_hooks() {
+	settings="$HOME/.claude/settings.json"
+	if ! command -v node >/dev/null 2>&1; then
+		[ "$mode" = install ] && echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
+		return 0
+	fi
+	# Prefer the link this script manages; use the repo's own bin when that path is somebody else's file.
+	hook_bin="$HOME/.local/bin/herdr-split"
+	[ -L "$hook_bin" ] && [ "$(readlink "$hook_bin")" = "$repo/bin/herdr-split" ] || hook_bin="$repo/bin/herdr-split"
+	node -e '
+const fs = require("fs");
+const [mode, file, bin] = process.argv.slice(1);
+const quote = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+const ours = /herdr-split\x27? watch-hook claude (prompt|stop)$/;
+const want = {
+	UserPromptSubmit: { command: quote(bin) + " watch-hook claude prompt" },
+	Stop: { command: quote(bin) + " watch-hook claude stop", async: true },
+};
+const skip = (why) => {
+	if (mode === "install") console.log("skip " + file + ": " + why);
+	console.error("warning: " + file + " " + why + "; Claude Code watch hooks left untouched");
+	process.exit(0);
+};
+let text = null;
+try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") skip("cannot be read (" + e.code + ")"); }
+if (text === null && mode === "uninstall") process.exit(0);
+let cfg = {};
+if (text !== null) {
+	try { cfg = JSON.parse(text); } catch { skip("is not valid JSON"); }
+	if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) skip("is not a JSON object");
+}
+if (cfg.hooks !== undefined && (cfg.hooks === null || typeof cfg.hooks !== "object" || Array.isArray(cfg.hooks))) skip("has a \"hooks\" that is not an object");
+for (const event of Object.keys(want)) {
+	const groups = cfg.hooks?.[event];
+	if (groups !== undefined && (!Array.isArray(groups) || groups.some((g) => g === null || typeof g !== "object" || (g.hooks !== undefined && !Array.isArray(g.hooks))))) skip("has an unexpected \"" + event + "\" hook list");
+}
+const isOurs = (h) => h && typeof h === "object" && typeof h.command === "string" && ours.test(h.command);
+let removed = 0;
+for (const event of Object.keys(want)) {
+	const groups = cfg.hooks?.[event] ?? [];
+	const emptied = new Set();
+	let kept = false;
+	for (const group of groups) {
+		if (!group.hooks) continue;
+		let touched = false;
+		// Install keeps the first entry of ours (updated in place) and drops duplicates; uninstall drops all of them.
+		group.hooks = group.hooks.filter((h) => {
+			if (!isOurs(h)) return true;
+			if (mode === "install" && !kept) {
+				kept = true;
+				h.command = want[event].command;
+				if (want[event].async) h.async = true; else delete h.async;
+				return true;
+			}
+			removed++;
+			touched = true;
+			return false;
+		});
+		if (touched && group.hooks.length === 0) emptied.add(group);
+	}
+	const left = groups.filter((g) => !emptied.has(g));
+	if (mode === "install" && !kept) left.push({ hooks: [{ type: "command", ...want[event] }] });
+	if (left.length) {
+		cfg.hooks ??= {};
+		cfg.hooks[event] = left;
+	} else if (cfg.hooks) delete cfg.hooks[event];
+}
+if (mode === "uninstall" && removed > 0 && cfg.hooks && Object.keys(cfg.hooks).length === 0) delete cfg.hooks;
+if (mode === "uninstall" && removed === 0) process.exit(0);
+const indent = text === null ? 2 : /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2;
+const out = JSON.stringify(cfg, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+if (out !== text) {
+	// Write through a symlinked settings.json (dotfile managers) instead of replacing the link.
+	const real = text === null ? file : fs.realpathSync(file);
+	const tmp = real + "." + process.pid + ".tmp";
+	fs.writeFileSync(tmp, out, { mode: text === null ? 0o600 : fs.statSync(real).mode & 0o777 });
+	fs.renameSync(tmp, real);
+}
+console.log((mode === "install" ? "hooks " : "unhook ") + file);
+' "$mode" "$settings" "$hook_bin"
+}
+
 if [ -d "$HOME/.claude" ]; then
 	link "$repo/claude/split.md" "$HOME/.claude/commands/split.md"
+	claude_hooks
 fi
 
 if [ "$mode" = install ]; then

@@ -16,7 +16,7 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 function run(...args: string[]) {
-	return runWithPath("/usr/bin:/bin", ...args);
+	return runWithPath(`${dirname(process.execPath)}:/usr/bin:/bin`, ...args);
 }
 
 function runWithPath(path: string, ...args: string[]) {
@@ -31,7 +31,10 @@ const stubOf = `export { default } from "${repo}/pi/index.ts";\n`;
 const bin = () => join(home, ".local/bin/herdr-split");
 const stubs = () => [".gentle-shell/agent", ".pi/agent"].map((d) => join(home, d, "extensions/split/index.ts"));
 const cmd = () => join(home, ".claude/commands/split.md");
-const installLines = () => [`link ${bin()}`, `write ${stubs()[0]}`, `write ${stubs()[1]}`, `link ${cmd()}`];
+const settings = () => join(home, ".claude/settings.json");
+const installLines = () => [`link ${bin()}`, `write ${stubs()[0]}`, `write ${stubs()[1]}`, `link ${cmd()}`, `hooks ${settings()}`];
+const readSettings = () => JSON.parse(readFileSync(settings(), "utf8"));
+const ours = () => ({ UserPromptSubmit: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude prompt` }] }], Stop: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude stop`, async: true }] }] });
 
 test("install creates links and stubs", () => {
 	const r = run();
@@ -58,13 +61,13 @@ test("foreign files are skipped and left untouched; uninstall keeps them", () =>
 	writeFileSync(cmd(), "my command\n");
 	const r = run();
 	assert.equal(r.code, 0);
-	assert.equal(r.stdout, [`link ${bin()}`, `skip ${stubs()[0]}: exists`, `write ${stubs()[1]}`, `skip ${cmd()}: exists`].join("\n") + "\n");
+	assert.equal(r.stdout, [`link ${bin()}`, `skip ${stubs()[0]}: exists`, `write ${stubs()[1]}`, `skip ${cmd()}: exists`, `hooks ${settings()}`].join("\n") + "\n");
 	assert.equal(readFileSync(stubs()[0]!, "utf8"), "// mine\n");
 	assert.equal(readFileSync(cmd(), "utf8"), "my command\n");
 
 	const u = run("--uninstall");
 	assert.equal(u.code, 0);
-	assert.equal(u.stdout, [`remove ${bin()}`, `remove ${stubs()[1]}`].join("\n") + "\n");
+	assert.equal(u.stdout, [`remove ${bin()}`, `remove ${stubs()[1]}`, `unhook ${settings()}`].join("\n") + "\n");
 	assert.equal(readFileSync(stubs()[0]!, "utf8"), "// mine\n");
 	assert.equal(readFileSync(cmd(), "utf8"), "my command\n");
 	assert.equal(existsSync(bin()) || lstatSync(bin(), { throwIfNoEntry: false }) !== undefined, false);
@@ -74,15 +77,15 @@ test("uninstall removes what install created", () => {
 	run();
 	const r = run("--uninstall");
 	assert.equal(r.code, 0);
-	assert.equal(r.stdout, [`remove ${bin()}`, `remove ${stubs()[0]}`, `remove ${stubs()[1]}`, `remove ${cmd()}`].join("\n") + "\n");
+	assert.equal(r.stdout, [`remove ${bin()}`, `remove ${stubs()[0]}`, `remove ${stubs()[1]}`, `remove ${cmd()}`, `unhook ${settings()}`].join("\n") + "\n");
 	for (const p of [bin(), cmd(), ...stubs()]) assert.equal(lstatSync(p, { throwIfNoEntry: false }), undefined);
 });
 
 test("missing fzf and herdr only warn on stderr", () => {
 	const tools = mkdtempSync(join(tmpdir(), "herdr-split-tools-"));
 	try {
-		for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "printf", "rm", "rmdir"]) {
-			const found = ["/usr/bin", "/bin"].map((d) => join(d, t)).find((f) => existsSync(f));
+		for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "printf", "rm", "rmdir", "node"]) {
+			const found = [dirname(process.execPath), "/usr/bin", "/bin"].map((d) => join(d, t)).find((f) => existsSync(f));
 			if (found) symlinkSync(found, join(tools, t));
 		}
 		const r = runWithPath(tools);
@@ -104,4 +107,88 @@ test("foreign stub differing in trailing newlines stays untouched", () => {
 	assert.equal(readFileSync(p, "utf8"), foreign);
 	assert.equal(run("--uninstall").code, 0);
 	assert.equal(readFileSync(p, "utf8"), foreign);
+});
+
+test("S9: install writes only our two hook entries into a new settings.json (UserPromptSubmit, and Stop with async)", () => {
+	run();
+	assert.deepEqual(readSettings(), { hooks: ours() });
+	assert.equal(readFileSync(settings(), "utf8").endsWith("}\n"), true);
+});
+
+test("S9: install merges into an existing settings.json keeping every other key and hook, indentation and symlink", () => {
+	const foreign = { model: "opus", hooks: { UserPromptSubmit: [{ matcher: "x", hooks: [{ type: "command", command: "echo mine" }] }], PreToolUse: [{ hooks: [{ type: "command", command: "lint" }] }] }, permissions: { allow: ["Bash(ls)"] } };
+	const real = join(home, "dotfiles-settings.json");
+	writeFileSync(real, JSON.stringify(foreign, null, "\t"));
+	symlinkSync(real, settings());
+	const r = run();
+	assert.equal(r.code, 0);
+	assert.equal(lstatSync(settings()).isSymbolicLink(), true);
+	const text = readFileSync(real, "utf8");
+	assert.match(text, /^\{\n\t"model": "opus"/);
+	assert.equal(text.endsWith("\n"), false);
+	const merged = JSON.parse(text);
+	assert.deepEqual(Object.keys(merged), ["model", "hooks", "permissions"]);
+	assert.deepEqual(merged.hooks.PreToolUse, foreign.hooks.PreToolUse);
+	assert.deepEqual(merged.permissions, foreign.permissions);
+	assert.deepEqual(merged.hooks.UserPromptSubmit, [...foreign.hooks.UserPromptSubmit, ...ours().UserPromptSubmit]);
+	assert.deepEqual(merged.hooks.Stop, ours().Stop);
+});
+
+test("S9: install is idempotent for settings.json, and a moved install updates our entries instead of adding more", () => {
+	run();
+	const once = readFileSync(settings(), "utf8");
+	run();
+	assert.equal(readFileSync(settings(), "utf8"), once);
+	const stale = readSettings();
+	stale.hooks.Stop[0].hooks[0].command = "'/old/place/bin/herdr-split' watch-hook claude stop";
+	stale.hooks.Stop[0].hooks.push({ type: "command", command: "keep me" });
+	writeFileSync(settings(), JSON.stringify(stale));
+	run();
+	assert.deepEqual(readSettings().hooks.Stop, [{ hooks: [ours().Stop[0]!.hooks[0], { type: "command", command: "keep me" }] }]);
+});
+
+test("S9: uninstall removes only our hook entries; foreign hooks and keys stay, emptied containers go", () => {
+	writeFileSync(settings(), JSON.stringify({ model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }], SessionStart: [{ hooks: [{ type: "command", command: "other" }] }] } }));
+	run();
+	const u = run("--uninstall");
+	assert.equal(u.code, 0);
+	assert.match(u.stdout, new RegExp(`unhook ${settings().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n$`));
+	assert.deepEqual(readSettings(), { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }], SessionStart: [{ hooks: [{ type: "command", command: "other" }] }] } });
+	run("--uninstall");
+	assert.equal(run("--uninstall").stdout.includes("unhook"), false);
+});
+
+test("S9: a malformed settings.json is left untouched with a warning, on install and uninstall", () => {
+	for (const bad of ["{ not json", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}']) {
+		writeFileSync(settings(), bad);
+		const r = run();
+		assert.equal(r.code, 0, bad);
+		assert.match(r.stdout, new RegExp(`^skip ${settings().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: `, "m"));
+		assert.match(r.stderr, /^warning: .*settings\.json .*; Claude Code watch hooks left untouched\n$/);
+		assert.equal(readFileSync(settings(), "utf8"), bad);
+		const u = run("--uninstall");
+		assert.equal(u.code, 0);
+		assert.equal(readFileSync(settings(), "utf8"), bad);
+	}
+});
+
+test("S9: no ~/.claude means no settings.json; without node the hooks are skipped with a warning", () => {
+	rmSync(join(home, ".claude"), { recursive: true });
+	assert.equal(run().stdout.includes("hooks"), false);
+	assert.equal(existsSync(settings()), false);
+	mkdirSync(join(home, ".claude"));
+	const r = runWithPath("/usr/bin:/bin");
+	assert.equal(r.code, 0);
+	assert.equal(existsSync(settings()), false);
+	assert.match(r.stderr, /warning: node not found on PATH; Claude Code watch hooks not installed\n/);
+});
+
+test("S9: the hook command is the installed link when it is ours, else the repo's own bin; never a home path baked into the repo", () => {
+	rmSync(join(home, ".local"), { recursive: true, force: true });
+	mkdirSync(join(home, ".local/bin"), { recursive: true });
+	writeFileSync(bin(), "#!/bin/sh\n");
+	const r = run();
+	assert.match(r.stdout, /skip .*herdr-split: exists/);
+	assert.deepEqual(readSettings().hooks.UserPromptSubmit[0].hooks[0].command, `'${join(repo, "bin/herdr-split")}' watch-hook claude prompt`);
+	assert.doesNotMatch(readFileSync(join(repo, "install.sh"), "utf8"), /\/home\//);
 });
