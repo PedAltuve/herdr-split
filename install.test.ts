@@ -270,7 +270,8 @@ test("S9/agy: a malformed hooks.json is left untouched with a warning on install
 		const r = run();
 		assert.equal(r.code, 0, bad);
 		assert.match(r.stdout, new RegExp(`^skip ${esc(hooksFile())}: `, "m"));
-		assert.match(r.stderr, /^warning: .*hooks\.json .*; agy watch hooks left untouched\n$/);
+		// Other warnings (fzf, herdr) depend on the host, so only this line is pinned.
+		assert.match(r.stderr, /^warning: .*hooks\.json .*; agy watch hooks left untouched$/m);
 		assert.equal(readFileSync(hooksFile(), "utf8"), bad);
 		assert.equal(run("--uninstall").code, 0);
 		assert.equal(readFileSync(hooksFile(), "utf8"), bad);
