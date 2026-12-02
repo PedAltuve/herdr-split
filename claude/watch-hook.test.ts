@@ -139,3 +139,19 @@ test("S7: a failing hook never exits non-zero: bad JSON, unknown event or source
 	const broken = hook(sb, "prompt", { session_id: "s1", prompt: "p" }, { XDG_STATE_HOME: "/proc/nope/x" });
 	assert.equal(broken.status, 0);
 });
+
+test("S5/S7: a /split turn never drains the notes and is never forwarded; the next prompt gets the notes", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	cli(sb, ["note", "--link", "rev", "--from", "obs", "--text", "keep for later"]);
+	const split = hook(sb, "prompt", { session_id: "s1", prompt: "/split send rev" });
+	assert.deepEqual([split.status, split.stdout, split.stderr], [0, "", ""]);
+	const stop = hook(sb, "stop", { session_id: "s1", last_assistant_message: "announced turn 1 of link rev" });
+	assert.deepEqual([stop.status, stop.stdout, stop.stderr], [0, "", ""]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	assert.equal(existsSync(join(sb.link, "rev", "prompt-s1.txt")), false);
+	const next = hook(sb, "prompt", { session_id: "s1", prompt: "build it" });
+	assert.match(next.stdout, /1\. \[obs\] keep for later/);
+	hook(sb, "stop", { session_id: "s1", last_assistant_message: "built" });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["build it", "built"]]);
+});

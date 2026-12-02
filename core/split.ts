@@ -132,7 +132,7 @@ export function prepareTarget(opts: {
 	newId?: () => string;
 }): Target {
 	const { agent, session, cutId } = opts;
-	if (agent.format === session.kind) {
+	if (agent.format === session.kind && session.kind !== "agy") {
 		if (session.kind === "pi") {
 			if (!opts.branched) throw new Error("Pi to Pi splits need the branched session file");
 			return { command: `${agent.exec} --session ${shellQuote(opts.branched)}` };

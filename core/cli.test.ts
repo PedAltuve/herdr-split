@@ -592,7 +592,7 @@ test("S3: a transcript without a /split entry, or --args-from-transcript with ex
 	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name or --prompt\n");
 	const pi = spawnSync(BIN, ["split", "--source-kind", "pi", "--session", piSession(sb.dir), "--args-from-transcript"], { env: sb.env, encoding: "utf8" });
 	assert.equal(pi.status, 2);
-	assert.equal(pi.stderr, "herdr-split: --args-from-transcript needs --source-kind claude\n");
+	assert.equal(pi.stderr, "herdr-split: --args-from-transcript needs --source-kind claude or agy\n");
 	assert.deepEqual(sb.readCalls(), []);
 });
 
@@ -1096,4 +1096,113 @@ test("S3: /split send from Claude outside a Herdr pane exits 2 like every split"
 	const res = spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, HERDR_ENV: "0", CLAUDE_CONFIG_DIR: claudeHome(sb, [slashEntry("s1", null, "send")]) }, encoding: "utf8" });
 	assert.equal(res.status, 2);
 	assert.equal(res.stderr, "herdr-split: herdr-split must run inside a Herdr pane (HERDR_ENV=1)\n");
+});
+
+// ---- agy (Antigravity CLI) as a watch source (T4): the fixed skill command reads /split from the agy transcript ----
+
+const agyBrain = (sb: ReturnType<typeof sandbox>, rows: unknown[], id = "conv-1"): string => {
+	const brain = join(sb.dir, "brain");
+	const logs = join(brain, id, ".system_generated", "logs");
+	mkdirSync(logs, { recursive: true });
+	writeFileSync(join(logs, "transcript.jsonl"), jsonl(rows));
+	return brain;
+};
+const agyUserStep = (step: number, text: string) => ({ step_index: step, source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n<SKILL>body</SKILL>\n</ADDITIONAL_METADATA>` });
+const agyModelStep = (step: number, content: string) => ({ step_index: step, source: "MODEL", type: "PLANNER_RESPONSE", content });
+const agyHi = [agyUserStep(0, "hi there"), agyModelStep(1, "hello")];
+const fromAgy = (sb: ReturnType<typeof sandbox>, rows: unknown[], extra: string[] = [], env: Record<string, string> = {}, id = "conv-1") =>
+	spawnSync(BIN, ["split", "--source-kind", "agy", "--session-id", id, "--source-agent", "agy", "--args-from-transcript", ...extra], { env: { ...sb.env, HERDR_SPLIT_AGY_BRAIN: agyBrain(sb, rows, id.replace(/[^A-Za-z0-9-]/g, "x")), ...env }, encoding: "utf8" });
+
+test("S7/agy: /split from agy parses the typed line from the transcript and opens the picker pane", () => {
+	const sb = sandbox();
+	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split gentle --name rev --watch")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
+	const file = join(sb.dir, "brain", "conv-1", ".system_generated", "logs", "transcript.jsonl");
+	const run = sb.readCalls().find((c) => c[1] === "run")![3]!;
+	assert.ok(run.includes(`'--source-kind' 'agy' '--session' '${file}' '--source-pane' 'w1:p1' '--source-agent' 'agy' '--watch' 'on-demand'`), run);
+	assert.deepEqual(watchList(sb).map((l: Record<string, unknown>) => [l.link, l.observer, l.source, l.mode]), [["rev", "w1:p7", "w1:p1", "on-demand"]]);
+});
+
+test("S1/agy: text the model adds to the command is ignored; the transcript line decides", () => {
+	const sb = sandbox();
+	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split pi --name critic review this")], ["echo", "PWNED", "claude"]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'pick' '--agent' 'pi' '--name' 'critic' '--source-kind' 'agy'/);
+	const refused = fromAgy(sandbox(), agyHi, ["--agent", "claude"]);
+	assert.equal(refused.status, 2);
+	assert.match(refused.stderr, /^herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name or --prompt\n$/);
+});
+
+test("S1/agy: the last user step must be the /split; an older /split or no /split is refused with the usage", () => {
+	for (const rows of [[agyUserStep(0, "/split pi"), agyModelStep(1, "ok"), agyUserStep(2, "thanks")], agyHi]) {
+		const sb = sandbox();
+		const res = fromAgy(sb, rows);
+		assert.equal(res.status, 2);
+		assert.equal(res.stderr, `herdr-split: The last user message in the agy transcript is not a /split invocation\nherdr-split: usage: ${SLASH}\n`);
+		assert.deepEqual(sb.readCalls(), []);
+	}
+	const empty = fromAgy(sandbox(), [agyUserStep(0, "/split")]);
+	assert.equal(empty.status, 2);
+	assert.match(empty.stderr, /^herdr-split: usage: \/split </);
+});
+
+test("S1/agy: an invalid or unknown conversation id exits 2 and never reaches a path", () => {
+	const sb = sandbox();
+	for (const id of ["../x", "a/b", "", "x y"]) {
+		const res = spawnSync(BIN, ["split", "--source-kind", "agy", "--session-id", id, "--args-from-transcript"], { env: { ...sb.env, HERDR_SPLIT_AGY_BRAIN: join(sb.dir, "brain") }, encoding: "utf8" });
+		assert.equal(res.status, 2, id);
+		assert.match(res.stderr, /^herdr-split: (--session or --session-id is required|Invalid agy conversation id)/, id);
+	}
+	const unknown = spawnSync(BIN, ["split", "--source-kind", "agy", "--session-id", "nope", "--args-from-transcript"], { env: { ...sb.env, HERDR_SPLIT_AGY_BRAIN: join(sb.dir, "brain") }, encoding: "utf8" });
+	assert.equal(unknown.status, 2);
+	assert.equal(unknown.stderr, `herdr-split: No agy session nope under ${join(sb.dir, "brain")}\n`);
+	assert.deepEqual(sb.readCalls(), []);
+});
+
+test("S3/S4/agy: /split send and unwatch from agy route before target resolution, like Claude", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	const sent = fromAgy(sb, [...agyHi, agyUserStep(2, "/split send")]);
+	assert.equal(sent.status, 0, sent.stderr);
+	assert.equal(sent.stdout, "announced turn 1 of link rev\n");
+	openLinkFor(sb, "obs");
+	const several = fromAgy(sb, [...agyHi, agyUserStep(2, "/split unwatch")]);
+	assert.equal(several.status, 1);
+	assert.equal(several.stderr, "herdr-split: Several watch links are open: obs, rev. Run /split unwatch <name> with one of these names.\n");
+	const closed = fromAgy(sb, [...agyHi, agyUserStep(2, "/split unwatch obs")]);
+	assert.equal(closed.status, 0, closed.stderr);
+	assert.equal(closed.stdout, "Watch link obs closed. The observer pane w1:p7 stays open.\n");
+	assert.deepEqual(watchList(sb).map((l: { link: string }) => l.link), ["rev"]);
+});
+
+test("S1/agy: the rest of the CLI still rejects an unknown --source-kind", () => {
+	const sb = sandbox();
+	const res = spawnSync(BIN, ["split", "--agent", "pi", "--source-kind", "vim", "--session-id", "x"], { env: sb.env, encoding: "utf8" });
+	assert.equal(res.status, 2);
+	assert.equal(res.stderr, 'herdr-split: --source-kind must be pi, claude or agy, got "vim"\n');
+});
+
+test("agy: a conversation with only the /split has no messages to branch from", () => {
+	const res = fromAgy(sandbox(), [agyUserStep(0, "/split pi")]);
+	assert.equal(res.status, 2);
+	assert.equal(res.stderr, "herdr-split: The conversation has no messages to branch from yet\n");
+});
+
+test("agy: pick gives every target the transcript notice path (agy cannot be branched)", async () => {
+	const sb = sandbox();
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir);
+	writeFileSync(join(bindir, "fzf"), "#!/bin/sh\ncat >/dev/null\nprintf '1\\t1. hi there\\n'\n", { mode: 0o755 });
+	writeFileSync(join(bindir, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	const rows = [{ ...agyHi[0] }, agyHi[1], agyUserStep(2, "/split claude")];
+	const brain = agyBrain(sb, rows);
+	const file = join(brain, "conv-1", ".system_generated", "logs", "transcript.jsonl");
+	const res = spawnSync(BIN, ["pick", "--agent", "claude", "--source-kind", "agy", "--session", file, "--source-pane", "w1:p1", "--source-agent", "agy"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	const run = await until(() => runs(sb)[0]);
+	assert.match(run[3]!, /\(agy\)\. Read the transcript at \S+-agy-transcript\.md first/);
+	const transcript = run[3]!.match(/transcript at (\S+) first/)![1]!;
+	assert.match(readFileSync(transcript, "utf8"), /## User\n\nhi there[\s\S]*## Assistant\n\nhello/);
 });

@@ -1,5 +1,5 @@
 /**
- * Read Pi and Claude Code session files as one linear conversation path, split it into
+ * Read Pi, Claude Code and agy (Antigravity CLI) session files as one linear conversation path, split it into
  * turns (a user prompt plus everything the agent did until the next prompt), write a
  * truncated native Claude copy, and render a markdown transcript for cross-agent splits.
  */
@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export type SourceKind = "pi" | "claude";
+export type SourceKind = "pi" | "claude" | "agy";
 
 export type Role = "user" | "assistant" | "tool" | "other";
 
@@ -129,7 +129,13 @@ const SPLIT_MARKUP = /^\s*(?:<command-message>[^<]*<\/command-message>\s*)?<comm
  * markup (whitespace aside); otherwise undefined, so an older /split or pasted markup is never replayed.
  */
 export function lastSplitArgs(session: Session): string | undefined {
-	if (session.kind !== "claude") throw new Error("lastSplitArgs needs a Claude session");
+	if (session.kind === "agy") {
+		// The typed line is the first line of the request; only the last user step counts.
+		const last = session.path.findLast((e) => e.role === "user");
+		const first = last?.text.split("\n")[0] ?? "";
+		return last && isSplitInvocation(first) ? first.replace(/^\s*\/split/, "").trim() : undefined;
+	}
+	if (session.kind !== "claude") throw new Error("lastSplitArgs needs a Claude or agy session");
 	// A tool-result entry that also carries user text is a newer user message, not a tool echo.
 	const entry = session.path.findLast((e) => e.role === "user" || (e.role === "tool" && hasUserText(e)));
 	if (!entry) return undefined;
@@ -142,10 +148,48 @@ function hasUserText(entry: PathEntry): boolean {
 	return blocks(msg?.content).some((b) => b.type === "text" && String(b.text ?? "").trim().length > 0);
 }
 
+/** A line that starts a /split invocation as typed (agy records the typed text, not markup). */
+export function isSplitInvocation(text: string): boolean {
+	return /^\s*\/split(?:\s|$)/.test(text);
+}
+
+const AGY_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>(?:\n<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*)?$/;
+const AGY_BLOCKS = /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>\s*/g;
+
+/** What the user typed in an agy USER_INPUT step: the text inside <USER_REQUEST>, or the plain content without metadata blocks. */
+export function agyUserText(content: unknown): string {
+	const text = typeof content === "string" ? content : "";
+	const wrapped = AGY_REQUEST.exec(text);
+	return (wrapped ? wrapped[1]! : text.replace(AGY_BLOCKS, "")).trim();
+}
+
+function agyEntry(row: Record<string, unknown>): PathEntry {
+	const id = String(row.step_index);
+	const content = typeof row.content === "string" ? row.content : "";
+	if (row.type === "USER_INPUT") {
+		const text = agyUserText(content);
+		return { id, role: "user", prompt: text.length > 0 && !isSplitInvocation(text), text, toolCalls: [], raw: row };
+	}
+	if (row.source !== "MODEL") return { id, role: "other", prompt: false, text: "", toolCalls: [], raw: row };
+	if (row.type === "PLANNER_RESPONSE") {
+		const calls = Array.isArray(row.tool_calls) ? (row.tool_calls as { name?: unknown; args?: unknown }[]) : [];
+		return { id, role: "assistant", prompt: false, text: content, toolCalls: calls.map((c) => ({ name: String(c?.name ?? "tool"), input: c?.args })), raw: row };
+	}
+	return { id, role: "tool", prompt: false, text: content, toolCalls: [], raw: row };
+}
+
+/** Path of an agy transcript: steps in step_index order, one linear conversation. */
+function agyPath(rows: Record<string, unknown>[]): PathEntry[] {
+	return rows
+		.filter((r) => typeof r.step_index === "number")
+		.sort((a, b) => (a.step_index as number) - (b.step_index as number))
+		.map(agyEntry);
+}
+
 function buildTurns(path: PathEntry[]): Turn[] {
 	const turns: Turn[] = [];
 	// Drop only the trailing /split invocation (the one running now); earlier ones stay in their turn.
-	const splitAt = path.findLastIndex((e) => e.role === "user" && isSplitCommand(e.text));
+	const splitAt = path.findLastIndex((e) => e.role === "user" && (isSplitCommand(e.text) || (e.raw.type === "USER_INPUT" && isSplitInvocation(e.text))));
 	const usable = splitAt >= 0 ? path.slice(0, splitAt) : path;
 	usable.forEach((entry, i) => {
 		if (entry.prompt) {
@@ -165,6 +209,12 @@ function buildTurns(path: PathEntry[]): Turn[] {
 /** Read a session as the path from its root to `leafId` (default: the last entry). */
 export function readSession(kind: SourceKind, file: string, leafId?: string): Session {
 	const rows = parseLines(file);
+	if (kind === "agy") {
+		const path = agyPath(rows);
+		const leaf = leafId ? path.findIndex((e) => e.id === leafId) : path.length - 1;
+		const kept = leaf >= 0 ? path.slice(0, leaf + 1) : [];
+		return { kind, file, cwd: undefined, path: kept, turns: buildTurns(kept) };
+	}
 	if (kind === "pi") {
 		const header = rows.find((r) => r.type === "session");
 		const entries = rows.filter((r) => r.type !== "session" && typeof r.id === "string");
