@@ -72,7 +72,7 @@ const quote = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
 const ours = /herdr-split\x27? watch-hook claude (prompt|stop)$/;
 const want = {
 	UserPromptSubmit: { command: quote(bin) + " watch-hook claude prompt" },
-	Stop: { command: quote(bin) + " watch-hook claude stop", async: true },
+	Stop: { command: quote(bin) + " watch-hook claude stop" },
 };
 const skip = (why) => {
 	if (mode === "install") console.log("skip " + file + ": " + why);
@@ -107,7 +107,7 @@ for (const event of Object.keys(want)) {
 			if (mode === "install" && !kept) {
 				kept = true;
 				h.command = want[event].command;
-				if (want[event].async) h.async = true; else delete h.async;
+				delete h.async;
 				return true;
 			}
 			removed++;

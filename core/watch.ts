@@ -395,13 +395,19 @@ function promptFile(link: string, session: string): string {
 
 /** Keep the last prompt of a source session in the link's own (owner-only) directory, for the Stop hook that follows. */
 export function rememberPrompt(link: string, session: string, prompt: string): void {
-	writeFileSync(promptFile(link, session), clip(prompt), { mode: 0o600 });
+	const file = promptFile(link, session);
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	writeFileSync(tmp, clip(prompt), { mode: 0o600 });
+	renameSync(tmp, file);
 }
 
-/** The prompt remembered for this source session, or "" when there is none. */
+/** The prompt remembered for this source session (consumed: read, then removed), or "" when there is none. */
 export function recallPrompt(link: string, session: string): string {
 	try {
-		return readFileSync(promptFile(link, session), "utf8");
+		const file = promptFile(link, session);
+		const text = readFileSync(file, "utf8");
+		rmSync(file, { force: true });
+		return text;
 	} catch (e) {
 		if (e instanceof UsageError) throw e;
 		return "";

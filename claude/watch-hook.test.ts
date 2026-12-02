@@ -93,6 +93,16 @@ test("S7: the stop hook forwards the remembered prompt and the last reply to eve
 	assert.deepEqual(sb.readCalls(), []);
 });
 
+test("S7: the stop hook consumes the prompt: a second stop without a new prompt forwards an empty one", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	hook(sb, "prompt", { session_id: "s1", prompt: "first" });
+	hook(sb, "stop", { session_id: "s1", last_assistant_message: "r1" });
+	hook(sb, "stop", { session_id: "s1", last_assistant_message: "r2" });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["first", "r1"], ["", "r2"]]);
+	assert.equal(existsSync(join(sb.link, "rev", "prompt-s1.txt")), false);
+});
+
 test("S2/S7: an every-turn link is announced to its observer by a detached send", async () => {
 	const sb = sandbox();
 	open(sb, "ev", "every-turn");

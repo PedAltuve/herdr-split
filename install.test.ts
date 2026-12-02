@@ -34,7 +34,7 @@ const cmd = () => join(home, ".claude/commands/split.md");
 const settings = () => join(home, ".claude/settings.json");
 const installLines = () => [`link ${bin()}`, `write ${stubs()[0]}`, `write ${stubs()[1]}`, `link ${cmd()}`, `hooks ${settings()}`];
 const readSettings = () => JSON.parse(readFileSync(settings(), "utf8"));
-const ours = () => ({ UserPromptSubmit: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude prompt` }] }], Stop: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude stop`, async: true }] }] });
+const ours = () => ({ UserPromptSubmit: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude prompt` }] }], Stop: [{ hooks: [{ type: "command", command: `'${bin()}' watch-hook claude stop` }] }] });
 
 test("install creates links and stubs", () => {
 	const r = run();
@@ -109,10 +109,19 @@ test("foreign stub differing in trailing newlines stays untouched", () => {
 	assert.equal(readFileSync(p, "utf8"), foreign);
 });
 
-test("S9: install writes only our two hook entries into a new settings.json (UserPromptSubmit, and Stop with async)", () => {
+test("S9: install writes only our two hook entries into a new settings.json (UserPromptSubmit, and a synchronous Stop)", () => {
 	run();
 	assert.deepEqual(readSettings(), { hooks: ours() });
 	assert.equal(readFileSync(settings(), "utf8").endsWith("}\n"), true);
+});
+
+test("S9: reinstall removes a stale async from our Stop entry and leaves foreign hooks untouched", () => {
+	const foreignStop = { hooks: [{ type: "command", command: "echo mine", async: true }] };
+	writeFileSync(settings(), JSON.stringify({ hooks: { Stop: [foreignStop, { hooks: [{ type: "command", command: `'${bin()}' watch-hook claude stop`, async: true }] }] } }));
+	assert.equal(run().code, 0);
+	const stop = readSettings().hooks.Stop;
+	assert.deepEqual(stop[0], foreignStop);
+	assert.deepEqual(stop[1], ours().Stop[0]);
 });
 
 test("S9: install merges into an existing settings.json keeping every other key and hook, indentation and symlink", () => {

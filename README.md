@@ -14,7 +14,7 @@
 ./install.sh
 ```
 
-Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi homes (`~/.gentle-shell/agent`, `~/.pi/agent`, `$PI_CODING_AGENT_DIR`) and the command to `~/.claude/commands/split.md`. When `~/.claude` exists it also merges two hooks for [watch links](#watch) into `~/.claude/settings.json` (`hooks <path>`): `UserPromptSubmit` runs `herdr-split watch-hook claude prompt` and `Stop` (async) runs `... stop`, each with the absolute path of the installed `herdr-split`. Only those two entries are added: every other key and hook is kept, the file's indentation is preserved, running it again changes nothing, and a missing file is created. A `settings.json` that is not valid JSON (or has an unexpected `hooks` shape) is left untouched with a warning (`skip <path>: ...`); without `node` on `PATH` the hooks are skipped with a warning. The hooks do nothing for a session that has no open watch link. It never overwrites files it did not create (`skip <path>: exists`). Make sure `~/.local/bin` is on `PATH`.
+Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi homes (`~/.gentle-shell/agent`, `~/.pi/agent`, `$PI_CODING_AGENT_DIR`) and the command to `~/.claude/commands/split.md`. When `~/.claude` exists it also merges two hooks for [watch links](#watch) into `~/.claude/settings.json` (`hooks <path>`): `UserPromptSubmit` runs `herdr-split watch-hook claude prompt` and `Stop` (synchronous, so a prompt and its reply stay paired) runs `... stop`, each with the absolute path of the installed `herdr-split`. Only those two entries are added: every other key and hook is kept, the file's indentation is preserved, running it again changes nothing, and a missing file is created. A `settings.json` that is not valid JSON (or has an unexpected `hooks` shape) is left untouched with a warning (`skip <path>: ...`); without `node` on `PATH` the hooks are skipped with a warning. The hooks do nothing for a session that has no open watch link. It never overwrites files it did not create (`skip <path>: exists`). Make sure `~/.local/bin` is on `PATH`.
 
 ## Usage
 
@@ -124,7 +124,7 @@ A malformed `config.json` exits 2 naming the file before any pane is opened. If 
 **Claude Code as the source.** `/split ... --watch`, `/split send` and `/split unwatch` go through the same fixed `--args-from-transcript` command as any `/split`, so no user text reaches a shell. The link is opened for the pane Claude runs in (`$HERDR_PANE_ID`) with the new pane as observer. Two hooks, added by `./install.sh`, do the rest; they exit 0 silently when the pane has no open link, and never fail Claude (a problem is one `herdr-split: watch-hook: ...` line on stderr):
 
 - `UserPromptSubmit` (`herdr-split watch-hook claude prompt`) keeps the prompt in the link's owner-only state directory (`prompt-<session_id>.txt`, never in a shared tmp dir) and prints the observers' pending notes once; Claude adds them to the prompt as context.
-- `Stop` (`herdr-split watch-hook claude stop`, async) forwards `{source: "claude", prompt, reply}` (the last assistant message) to every open link of the pane, and announces it right away on `every-turn` links.
+- `Stop` (`herdr-split watch-hook claude stop`, synchronous) forwards `{source: "claude", prompt, reply}` (the last assistant message) to every open link of the pane, and announces it right away on `every-turn` links.
 
 agy is not a source yet.
 
