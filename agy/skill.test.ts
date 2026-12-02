@@ -21,6 +21,12 @@ test("the model runs exactly one fixed command that carries no user text", () =>
 	assert.doesNotMatch(doc, /\$ARGUMENTS|\$\{?ARGUMENTS|!`/);
 });
 
+test("the skill asks for the sandbox bypass for that one command and forbids exploring", () => {
+	assert.match(doc, /with BypassSandbox set to true/);
+	assert.match(doc, /agy's sandbox hides this command/);
+	assert.match(doc, /Do not list, find or read any file first, and do not retry it in any other form/);
+});
+
 test("the fixed command uses only options the CLI accepts", async () => {
 	const { OPTIONS } = await import("../core/cli.ts");
 	for (const flag of FIXED.match(/--[a-z-]+/g)!) assert.ok(flag.slice(2) in OPTIONS, flag);
