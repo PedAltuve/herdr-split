@@ -207,3 +207,18 @@ test("S1/S10: help, help --json and the README document --watch, send, unwatch, 
 	assert.match(readme, /`watch`/);
 	assert.match(readme.split("### Role files")[1]!, /front-matter takes `agent` and `watch`/);
 });
+
+test("agy: help and the README document agy as a split and watch source, its limits, hooks group and skill", () => {
+	const text = run("help").stdout;
+	assert.match(text, /--source-kind <pi\|claude\|agy>|--source-kind +pi\|claude\|agy|source-kind pi\|claude\|agy/);
+	assert.match(text, /--args-from-transcript +Read the \/split arguments .*agy or Claude Code transcript/);
+	assert.match(text, /agy conversation id/);
+	const doc = JSON.parse(run("help", "--json").stdout);
+	assert.equal(doc.commands.find((c: { name: string }) => c.name === "split").options.find((o: { flag: string }) => o.flag === "--source-kind").value, "pi|claude|agy");
+	const readme = readFileSync(README, "utf8");
+	assert.match(readme, /^## agy \(Antigravity CLI\)$/m);
+	const section = readme.split("\n## agy (Antigravity CLI)\n")[1]!.split("\n## ")[0]!;
+	for (const word of ["agy/split/SKILL.md", "~/.gemini/config/skills/split/SKILL.md", "~/.gemini/config/hooks.json", "herdr-split", "PreInvocation", "Stop", "invocationNum", "allowed-tools", "weaker", "transcript", "branched history", "$ANTIGRAVITY_CONVERSATION_ID", "--args-from-transcript"]) assert.ok(section.includes(word), `README agy section misses ${word}`);
+	assert.match(readme.split("\n## Watch\n")[1]!.split("\n## ")[0]!, /Pi \/ gentle-shell, Claude Code or agy/);
+	assert.doesNotMatch(readme, /agy is not a source yet/);
+});
