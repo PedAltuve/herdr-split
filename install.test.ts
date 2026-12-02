@@ -173,7 +173,8 @@ test("S9: a malformed settings.json is left untouched with a warning, on install
 		const r = run();
 		assert.equal(r.code, 0, bad);
 		assert.match(r.stdout, new RegExp(`^skip ${settings().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: `, "m"));
-		assert.match(r.stderr, /^warning: .*settings\.json .*; Claude Code watch hooks left untouched\n$/);
+		// Other warnings (fzf, herdr) depend on the host, so only this line is pinned.
+		assert.match(r.stderr, /^warning: .*settings\.json .*; Claude Code watch hooks left untouched$/m);
 		assert.equal(readFileSync(settings(), "utf8"), bad);
 		const u = run("--uninstall");
 		assert.equal(u.code, 0);
