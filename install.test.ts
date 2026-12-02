@@ -202,3 +202,93 @@ test("S9: the hook command is the installed link when it is ours, else the repo'
 	assert.deepEqual(readSettings().hooks.UserPromptSubmit[0].hooks[0].command, `'${join(repo, "bin/herdr-split")}' watch-hook claude prompt`);
 	assert.doesNotMatch(readFileSync(join(repo, "install.sh"), "utf8"), /\/home\//);
 });
+
+// ---- agy (Antigravity CLI): the split skill link and the herdr-split hooks group in ~/.gemini/config/hooks.json ----
+
+const hooksFile = () => join(home, ".gemini/config/hooks.json");
+const skill = () => join(home, ".gemini/config/skills/split/SKILL.md");
+const withGemini = () => mkdirSync(join(home, ".gemini/config"), { recursive: true });
+const readHooks = () => JSON.parse(readFileSync(hooksFile(), "utf8"));
+const group = () => ({ PreInvocation: [{ type: "command", command: `'${bin()}' watch-hook agy pre`, timeout: 10 }], Stop: [{ type: "command", command: `'${bin()}' watch-hook agy stop`, timeout: 10 }] });
+const herdrGroup = { herdr: { PreInvocation: [{ command: "bash '/x/herdr-agent-state.sh' session", timeout: 10, type: "command" }] } };
+const esc = (p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("S9/agy: install links the skill and creates hooks.json with only our flat-array group; no ~/.gemini means nothing", () => {
+	assert.equal(run().stdout.includes(".gemini"), false);
+	assert.equal(existsSync(join(home, ".gemini")), false);
+	withGemini();
+	const r = run();
+	assert.equal(r.code, 0);
+	assert.equal(r.stdout, [...installLines(), `link ${skill()}`, `hooks ${hooksFile()}`].join("\n") + "\n");
+	assert.equal(readlinkSync(skill()), join(repo, "agy/split/SKILL.md"));
+	assert.deepEqual(readHooks(), { "herdr-split": group() });
+	assert.equal(readFileSync(hooksFile(), "utf8").endsWith("}\n"), true);
+});
+
+test("S9/agy: install merges next to the user's other groups, keeping them and the indentation; reinstall is idempotent and updates a moved path", () => {
+	withGemini();
+	const original = JSON.stringify(herdrGroup, null, "\t");
+	writeFileSync(hooksFile(), original);
+	assert.equal(run().code, 0);
+	const text = readFileSync(hooksFile(), "utf8");
+	assert.match(text, /^\{\n\t"herdr": \{/);
+	assert.deepEqual(JSON.parse(text), { ...herdrGroup, "herdr-split": group() });
+	assert.equal(text.endsWith("\n"), false);
+	run();
+	assert.equal(readFileSync(hooksFile(), "utf8"), text);
+	const stale = readHooks();
+	stale["herdr-split"].Stop[0].command = "'/old/place/bin/herdr-split' watch-hook agy stop";
+	writeFileSync(hooksFile(), JSON.stringify(stale));
+	run();
+	assert.deepEqual(readHooks(), { ...herdrGroup, "herdr-split": group() });
+});
+
+test("S9/agy: uninstall removes only our group and our skill link; other groups and a foreign skill stay", () => {
+	withGemini();
+	writeFileSync(hooksFile(), JSON.stringify(herdrGroup));
+	run();
+	const u = run("--uninstall");
+	assert.equal(u.code, 0);
+	assert.match(u.stdout, new RegExp(`remove ${esc(skill())}\nunhook ${esc(hooksFile())}\n$`));
+	assert.deepEqual(readHooks(), herdrGroup);
+	assert.equal(lstatSync(skill(), { throwIfNoEntry: false }), undefined);
+	assert.equal(run("--uninstall").stdout.includes(hooksFile()), false);
+	// a foreign skill is skipped on install and survives uninstall
+	mkdirSync(dirname(skill()), { recursive: true });
+	writeFileSync(skill(), "my skill\n");
+	const r = run();
+	assert.match(r.stdout, new RegExp(`skip ${esc(skill())}: exists\n`));
+	assert.equal(readFileSync(skill(), "utf8"), "my skill\n");
+	run("--uninstall");
+	assert.equal(readFileSync(skill(), "utf8"), "my skill\n");
+});
+
+test("S9/agy: a malformed hooks.json is left untouched with a warning on install and uninstall; the skill is still linked", () => {
+	withGemini();
+	for (const bad of ["{ not json", "[]", '{"herdr-split": []}', '{"herdr-split": {"Stop": {}}}']) {
+		writeFileSync(hooksFile(), bad);
+		const r = run();
+		assert.equal(r.code, 0, bad);
+		assert.match(r.stdout, new RegExp(`^skip ${esc(hooksFile())}: `, "m"));
+		assert.match(r.stderr, /^warning: .*hooks\.json .*; agy watch hooks left untouched\n$/);
+		assert.equal(readFileSync(hooksFile(), "utf8"), bad);
+		assert.equal(run("--uninstall").code, 0);
+		assert.equal(readFileSync(hooksFile(), "utf8"), bad);
+	}
+});
+
+test("S9/agy: without node the agy hooks are skipped with a warning but the skill is linked", () => {
+	withGemini();
+	const r = runWithPath("/usr/bin:/bin");
+	assert.equal(r.code, 0);
+	assert.equal(existsSync(hooksFile()), false);
+	assert.match(r.stderr, /warning: node not found on PATH; agy watch hooks not installed\n/);
+	assert.equal(readlinkSync(skill()), join(repo, "agy/split/SKILL.md"));
+});
+
+test("S9/agy: the Claude install is unchanged when ~/.gemini exists: same settings.json, command and lines before the agy ones", () => {
+	withGemini();
+	const r = run();
+	assert.equal(r.stdout.split("\n").slice(0, installLines().length).join("\n"), installLines().join("\n"));
+	assert.deepEqual(readSettings(), { hooks: ours() });
+});
