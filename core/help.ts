@@ -17,12 +17,13 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	agent: { value: "<name>", description: "Agent to start in the new pane (see `herdr-split agents`), or a role (see `herdr-split roles`). Required unless --role is given." },
 	role: { value: "<name>", description: "Role for the new split: its prompt tells the agent what to do. Without an agent, the role's agent (else the source agent) is used." },
 	name: { value: "<name>", description: "Name of the split: labels the pane and the agent, and the notice tells the agent. Must match ^[a-z][a-z0-9_-]{0,31}$." },
+	watch: { value: "on-demand|every-turn", description: "Make the new split observe this conversation (a watch link): turns are announced to it on `/split send` (on-demand) or after every finished turn (every-turn). Wins over a role's `watch:`." },
 	prompt: { value: "<text>", description: "Instruction for the new agent to act on now, sent with the split notice. One line (whitespace collapsed), at most 4000 characters." },
 	"prompt-file": { value: "<file>", description: "Internal: read the prompt from this file and delete it (how split hands the prompt to pick without typing it into a shell)." },
-	"args-from-transcript": { description: "Read the /split arguments (agent, role, --name, prompt) from the last /split in the Claude Code transcript instead of --agent/--role/--name/--prompt; invalid or empty arguments print the /split usage and exit 2." },
-	"source-kind": { value: "pi|claude", description: "Session format of the conversation being split." },
+	"args-from-transcript": { description: "Read the /split arguments (agent, role, --name, prompt) from the last /split in the agy or Claude Code transcript instead of --agent/--role/--name/--prompt; invalid or empty arguments print the /split usage and exit 2." },
+	"source-kind": { value: "pi|claude|agy", description: "Session format of the conversation being split." },
 	session: { value: "<file>", description: "Session file of the conversation being split." },
-	"session-id": { value: "<id>", description: "Claude Code session id; its file is found under ~/.claude/projects." },
+	"session-id": { value: "<id>", description: "Claude Code session id (file under ~/.claude/projects) or agy conversation id (file under ~/.gemini/antigravity-cli/brain)." },
 	cut: { value: "<id>", description: "Entry id of the last turn the branch keeps." },
 	branched: { value: "<file>", description: "Pi session already branched at --cut, resumed natively." },
 	"source-agent": { value: "<name>", description: "Agent named in the split notice; Herdr detects it when omitted." },
@@ -31,6 +32,11 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	json: { description: "Print the help as JSON for agents and scripts." },
 	slash: { description: "Print only the /split usage line with the known agents." },
 	help: { short: "-h", description: "Show this help (also after any command)." },
+	link: { value: "<name>", description: "Watch link; must match ^[a-z0-9][a-z0-9_-]{0,63}$." },
+	observer: { value: "<pane>", description: "Pane of the observer that watches the source conversation." },
+	mode: { value: "on-demand|every-turn", description: "When turns are announced to the observer. Default on-demand." },
+	from: { value: "<name>", description: "Who sends the note. Must match ^[a-z][a-z0-9_-]{0,31}$." },
+	text: { value: "<text>", description: "The note: one line, at most 2000 characters, no control characters and no `<`." },
 	"source-pane": { value: "<pane>", description: "Pane the conversation is split from." },
 	pane: { value: "<pane>", description: "Pane that receives the notice." },
 	"notice-file": { value: "<file>", description: "File holding the split notice." },
@@ -53,8 +59,8 @@ export const COMMANDS: CommandDoc[] = [
 		name: "launch",
 		synopsis: [
 			"herdr-split launch (--agent <name> | --role <name>) --source-kind pi|claude --session <file> --cut <id>",
-			"                   [--branched <file>] [--name <name>] [--prompt <text>] [--source-agent <name>]",
-			"                   [--ratio 0.5] [--no-focus]",
+			"                   [--branched <file>] [--name <name>] [--watch on-demand|every-turn] [--prompt <text>]",
+			"                   [--source-agent <name>] [--ratio 0.5] [--no-focus]",
 		],
 		summary: "Split at a branch point the adapter already chose (Pi).",
 		options: [
@@ -63,17 +69,18 @@ export const COMMANDS: CommandDoc[] = [
 			{ name: "session", required: true },
 			{ name: "cut", required: true },
 			{ name: "branched" },
+			{ name: "watch" },
 			...SPLIT_OPTIONS,
 		],
 	},
 	{
 		name: "split",
 		synopsis: [
-			"herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude",
+			"herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude|agy",
 			"                   (--session <file> | --session-id <id>) [--name <name>] [--prompt <text>]",
 			"                   [--source-agent <name>] [--ratio 0.5] [--no-focus]",
 		],
-		summary: "Split and pick the branch point with fzf in the new pane (Claude Code).",
+		summary: "Split and pick the branch point with fzf in the new pane (Claude Code, agy).",
 		options: [{ name: "agent" }, { name: "source-kind", required: true }, { name: "session" }, { name: "session-id" }, { name: "args-from-transcript" }, ...SPLIT_OPTIONS],
 	},
 	{ name: "agents", synopsis: ["herdr-split agents"], summary: "List the known agents and the command each one runs.", options: [] },
@@ -84,7 +91,27 @@ export const COMMANDS: CommandDoc[] = [
 		summary: "Show this help, as JSON, or as the /split usage line.",
 		options: [{ name: "json" }, { name: "slash" }, { name: "help" }],
 	},
+	{
+		name: "note",
+		synopsis: ["herdr-split note --link <name> --from <name> --text <text>"],
+		summary: "Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.",
+		options: [{ name: "link", required: true }, { name: "from", required: true }, { name: "text", required: true }],
+	},
 	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "source-pane" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }], internal: true },
+	{
+		name: "watch",
+		synopsis: [],
+		summary: "Watch links (open|forward|send|drain|close|list); used by /split --watch and the source adapters.",
+		options: [{ name: "link" }, { name: "observer" }, { name: "mode" }, { name: "source-pane" }],
+		internal: true,
+	},
+	{
+		name: "watch-hook",
+		synopsis: [],
+		summary: "Claude Code and agy hook entrypoints (claude prompt|stop, agy pre|stop), read the hook JSON on stdin; installed into ~/.claude/settings.json and ~/.gemini/config/hooks.json by install.sh.",
+		options: [],
+		internal: true,
+	},
 	{ name: "notify", synopsis: [], summary: "Submit the split notice once the agent is ready.", options: [{ name: "pane" }, { name: "notice-file" }, { name: "timeout" }, { name: "name" }], internal: true },
 ];
 
@@ -106,11 +133,11 @@ export function usageLine(): string {
 	return `Usage: herdr-split <${PUBLIC.map((c) => c.name).join("|")}> [options]`;
 }
 
-/** How to call /split from an agent, with the agents that can be split into. */
-export function slashUsage(agents: Agent[], roles: Role[]): string {
+/** How to call /split from an agent, with the agents that can be split into. `watch: false` leaves out the watch options, for adapters without watch support. */
+export function slashUsage(agents: Agent[], roles: Role[], watch = true): string {
 	const agentList = agents.map((a) => a.name).join("|");
 	const roleList = roles.map((r) => r.name).join("|");
-	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>] [<prompt>] (agents: ${agentList}; roles: ${roleList})`;
+	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>]${watch ? " [--watch[=every-turn]]" : ""} [<prompt>]${watch ? " | /split send [<name>] | /split unwatch [<name>]" : ""} (agents: ${agentList}; roles: ${roleList})`;
 }
 
 function flag(name: string): string {
@@ -160,6 +187,6 @@ export function helpJson(agents: Agent[], roles: Role[]) {
 			}),
 		})),
 		agents: agents.map((a) => ({ name: a.name, exec: a.exec, format: a.format })),
-		roles: roles.map((r) => ({ name: r.name, agent: r.agent, prompt: r.prompt, source: r.source })),
+		roles: roles.map((r) => ({ name: r.name, agent: r.agent, watch: r.watch, prompt: r.prompt, source: r.source })),
 	};
 }

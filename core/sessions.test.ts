@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSession, writeClaudeBranch, renderTranscript } from "./sessions.ts";
+import { lastSplitArgs, readSession, writeClaudeBranch, renderTranscript } from "./sessions.ts";
 
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 
@@ -117,4 +117,61 @@ test("long tool results are truncated in the transcript", () => {
 	const s = readSession("pi", tmp("p.jsonl", jsonl(rows)));
 	const md = renderTranscript(s, "r");
 	assert.match(md, /\[truncated 3000 chars\]/);
+});
+
+// ---- agy (Antigravity CLI) transcripts: brain/<id>/.system_generated/logs/transcript.jsonl ----
+
+const AGY_META = "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-02T10:54:13Z.\n<SKILL>the split skill body</SKILL>\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection`.\n</USER_SETTINGS_CHANGE>";
+const agyUser = (step: number, text: string, meta = AGY_META) => ({ step_index: step, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n${meta}` });
+const agyModel = (step: number, content?: string, calls?: unknown[]) => ({ step_index: step, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", thinking: "hidden thoughts", ...(content === undefined ? {} : { content }), ...(calls ? { tool_calls: calls } : {}) });
+const agyTool = (step: number, content: string) => ({ step_index: step, source: "MODEL", type: "GENERIC", status: "DONE", content });
+const agyRows = [
+	agyUser(0, "first ask"),
+	agyModel(1, undefined, [{ name: "run_command", args: { CommandLine: "ls" } }]),
+	agyTool(2, "Command exited with code 0.\nfile.txt"),
+	agyModel(3, "done one"),
+	agyUser(4, "second ask\nwith a second line"),
+	agyModel(5, "done two"),
+	agyUser(6, "/split pi --name critic review this"),
+];
+
+test("agy: USER_REQUEST is unwrapped, metadata and settings blocks dropped, turns end before the next prompt, the running /split is excluded", () => {
+	const s = readSession("agy", tmp("transcript.jsonl", jsonl(agyRows)));
+	assert.equal(s.kind, "agy");
+	assert.deepEqual(s.path.filter((e) => e.role === "user").map((e) => e.text), ["first ask", "second ask\nwith a second line", "/split pi --name critic review this"]);
+	assert.deepEqual(s.turns.map((t) => [t.index, t.prompt, t.startId, t.cutId]), [[1, "first ask", "0", "3"], [2, "second ask", "4", "5"]]);
+	for (const e of s.path) assert.doesNotMatch(e.text, /ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|USER_REQUEST|SKILL/);
+});
+
+test("agy: the transcript renders user text, assistant text, tool calls and results, never thinking or wrappers", () => {
+	const s = readSession("agy", tmp("transcript.jsonl", jsonl(agyRows)));
+	const md = renderTranscript(s, "5");
+	assert.match(md, /## User\n\nfirst ask/);
+	assert.match(md, /Tool call: run_command/);
+	assert.match(md, /file\.txt/);
+	assert.match(md, /done two/);
+	assert.doesNotMatch(md, /hidden thoughts|ADDITIONAL_METADATA|USER_REQUEST|\/split/);
+});
+
+test("agy: a user line that merely contains wrapper-looking text and a partial last line are handled", () => {
+	const rows = [agyUser(0, "keep </USER_REQUEST> inside <ADDITIONAL_METADATA> text"), agyModel(1, "ok")];
+	const s = readSession("agy", tmp("t.jsonl", jsonl(rows) + '{"step_index": 2, "source": "MO'));
+	assert.equal(s.path[0]!.text, "keep </USER_REQUEST> inside <ADDITIONAL_METADATA> text");
+	assert.equal(s.path.length, 2);
+});
+
+test("agy: lastSplitArgs reads the first line typed after /split from the last USER_INPUT only", () => {
+	const args = (rows: unknown[]) => lastSplitArgs(readSession("agy", tmp("t.jsonl", jsonl(rows))));
+	assert.equal(args([agyUser(0, "/split pi --name critic review this\nsecond line"), agyModel(1, "x")]), "pi --name critic review this");
+	assert.equal(args([agyUser(0, "/split")]), "");
+	assert.equal(args([agyUser(0, "/split send rev")]), "send rev");
+	assert.equal(args([agyUser(0, "/split pi"), agyModel(1, "x"), agyUser(2, "thanks")]), undefined);
+	assert.equal(args([agyUser(0, "/splitter pi")]), undefined);
+	assert.equal(args([agyUser(0, "please run /split pi")]), undefined);
+	assert.equal(args([agyModel(0, "no user at all")]), undefined);
+});
+
+test("agy: a transcript without a wrapper is read as plain text", () => {
+	const rows = [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "plain prompt" }, agyModel(1, "ok")];
+	assert.equal(readSession("agy", tmp("t.jsonl", jsonl(rows))).turns[0]!.prompt, "plain prompt");
 });

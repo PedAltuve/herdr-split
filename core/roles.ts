@@ -6,13 +6,15 @@
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { listAgents, readConfigObject, UsageError, type Agent } from "./split.ts";
+import { listAgents, readConfigObject, RESERVED_NAMES, RESERVED_NOTE, UsageError, type Agent } from "./split.ts";
 
 export interface Role {
 	name: string;
 	/** Agent the role splits into; without it the split uses the source conversation's agent. */
 	agent?: string;
 	prompt: string;
+	/** When the split announces the source's turns to itself; the `--watch` flag wins over it. */
+	watch?: "on-demand" | "every-turn";
 	/** "built-in", or the file the role was read from. */
 	source: string;
 }
@@ -101,10 +103,11 @@ export function gitRoot(dir: string): string | undefined {
 	}
 }
 
-/** `---` / `agent: <name>` / `---` then the prompt; returns the reason when the file is not a usable role. */
-function parseRoleFile(text: string, agents: Agent[]): { agent?: string; prompt: string } | string {
+/** `---` / `agent: <name>` and `watch: <mode>` / `---` then the prompt; returns the reason when the file is not a usable role. */
+function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?: Role["watch"]; prompt: string } | string {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");
 	let agent: string | undefined;
+	let watch: Role["watch"];
 	let body = lines;
 	if (lines[0]?.trim() === "---") {
 		const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
@@ -113,16 +116,19 @@ function parseRoleFile(text: string, agents: Agent[]): { agent?: string; prompt:
 			if (!line.trim()) continue;
 			const pair = /^([A-Za-z_-]+):(.*)$/.exec(line.trim());
 			if (!pair) return `front-matter line "${line.trim()}" is not "key: value"`;
-			if (pair[1] !== "agent") return `unknown front-matter key "${pair[1]}" (only "agent")`;
-			agent = pair[2]!.trim();
-			if (!agent) return 'front-matter "agent" needs a value';
+			if (pair[1] !== "agent" && pair[1] !== "watch") return `unknown front-matter key "${pair[1]}" (only "agent" and "watch")`;
+			const value = pair[2]!.trim();
+			if (!value) return `front-matter "${pair[1]}" needs a value`;
+			if (pair[1] === "agent") agent = value;
+			else if (value === "on-demand" || value === "every-turn") watch = value;
+			else return `front-matter "watch" must be on-demand or every-turn, got "${value}"`;
 		}
 		body = lines.slice(end + 1);
 	}
 	const prompt = stripControls(body.join("\n"), true).trim();
 	if (!prompt) return "it has no prompt after the front-matter";
 	if (agent !== undefined && !agents.some((a) => a.name === agent)) return `it uses unknown agent "${agent}"`;
-	return { agent, prompt };
+	return { agent, prompt, ...(watch ? { watch } : {}) };
 }
 
 function isSymlink(path: string): boolean {
@@ -156,6 +162,10 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
 			skip(`the file name must match ${NAME_PATTERN} plus .md`);
 			continue;
 		}
+		if (RESERVED_NAMES.includes(name)) {
+			skip(`${RESERVED_NOTE}, so a role file cannot use that name`);
+			continue;
+		}
 		if (agents.some((a) => a.name === name)) {
 			skip("it has the same name as an agent");
 			continue;
@@ -167,7 +177,7 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
 		}
 		const parsed = parseRoleFile(read.text, agents);
 		if (typeof parsed === "string") skip(parsed);
-		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, source: visible(source) });
+		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, ...(parsed.watch ? { watch: parsed.watch } : {}), source: visible(source) });
 	}
 	return { roles, skipped, invalidNames };
 }
@@ -192,6 +202,7 @@ export function loadRoles(
 		const extra = readConfigObject(rolesFile) as Record<string, { agent?: unknown; prompt?: unknown }>;
 		for (const [name, value] of Object.entries(extra)) {
 			if (!NAME_RE.test(name)) throw new UsageError(`Role name "${name}" must match ${NAME_PATTERN} (roles.json)`);
+			if (RESERVED_NAMES.includes(name)) throw new UsageError(`Role "${name}" cannot be used: ${RESERVED_NOTE}; rename it in roles.json`);
 			if (agents.some((a) => a.name === name)) throw new UsageError(`Role "${name}" has the same name as an agent; rename it in roles.json`);
 			if (typeof value?.prompt !== "string" || !value.prompt.trim()) throw new UsageError(`Role "${name}" needs a prompt (roles.json)`);
 			if (value.agent !== undefined && !agents.some((a) => a.name === value.agent)) throw new UsageError(`Role "${name}" uses unknown agent "${String(value.agent)}" (roles.json)`);

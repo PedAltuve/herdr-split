@@ -55,8 +55,154 @@ for dir in "$HOME/.gentle-shell/agent" "$HOME/.pi/agent" "${PI_CODING_AGENT_DIR:
 	stub_file "$dir/extensions/split/index.ts"
 done
 
+# The herdr-split to run from a hook: the link this script manages, else the repo's own bin when that path is somebody else's file.
+hook_bin_path() {
+	bin="$HOME/.local/bin/herdr-split"
+	[ -L "$bin" ] && [ "$(readlink "$bin")" = "$repo/bin/herdr-split" ] || bin="$repo/bin/herdr-split"
+	printf '%s\n' "$bin"
+}
+
+# Claude Code hooks (watch links): merge only our two entries into ~/.claude/settings.json.
+claude_hooks() {
+	settings="$HOME/.claude/settings.json"
+	if ! command -v node >/dev/null 2>&1; then
+		[ "$mode" = install ] && echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
+		return 0
+	fi
+	hook_bin=$(hook_bin_path)
+	node -e '
+const fs = require("fs");
+const [mode, file, bin] = process.argv.slice(1);
+const quote = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+const ours = /herdr-split\x27? watch-hook claude (prompt|stop)$/;
+const want = {
+	UserPromptSubmit: { command: quote(bin) + " watch-hook claude prompt" },
+	Stop: { command: quote(bin) + " watch-hook claude stop" },
+};
+const skip = (why) => {
+	if (mode === "install") console.log("skip " + file + ": " + why);
+	console.error("warning: " + file + " " + why + "; Claude Code watch hooks left untouched");
+	process.exit(0);
+};
+let text = null;
+try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") skip("cannot be read (" + e.code + ")"); }
+if (text === null && mode === "uninstall") process.exit(0);
+let cfg = {};
+if (text !== null) {
+	try { cfg = JSON.parse(text); } catch { skip("is not valid JSON"); }
+	if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) skip("is not a JSON object");
+}
+if (cfg.hooks !== undefined && (cfg.hooks === null || typeof cfg.hooks !== "object" || Array.isArray(cfg.hooks))) skip("has a \"hooks\" that is not an object");
+for (const event of Object.keys(want)) {
+	const groups = cfg.hooks?.[event];
+	if (groups !== undefined && (!Array.isArray(groups) || groups.some((g) => g === null || typeof g !== "object" || (g.hooks !== undefined && !Array.isArray(g.hooks))))) skip("has an unexpected \"" + event + "\" hook list");
+}
+const isOurs = (h) => h && typeof h === "object" && typeof h.command === "string" && ours.test(h.command);
+let removed = 0;
+for (const event of Object.keys(want)) {
+	const groups = cfg.hooks?.[event] ?? [];
+	const emptied = new Set();
+	let kept = false;
+	for (const group of groups) {
+		if (!group.hooks) continue;
+		let touched = false;
+		// Install keeps the first entry of ours (updated in place) and drops duplicates; uninstall drops all of them.
+		group.hooks = group.hooks.filter((h) => {
+			if (!isOurs(h)) return true;
+			if (mode === "install" && !kept) {
+				kept = true;
+				h.command = want[event].command;
+				delete h.async;
+				return true;
+			}
+			removed++;
+			touched = true;
+			return false;
+		});
+		if (touched && group.hooks.length === 0) emptied.add(group);
+	}
+	const left = groups.filter((g) => !emptied.has(g));
+	if (mode === "install" && !kept) left.push({ hooks: [{ type: "command", ...want[event] }] });
+	if (left.length) {
+		cfg.hooks ??= {};
+		cfg.hooks[event] = left;
+	} else if (cfg.hooks) delete cfg.hooks[event];
+}
+if (mode === "uninstall" && removed > 0 && cfg.hooks && Object.keys(cfg.hooks).length === 0) delete cfg.hooks;
+if (mode === "uninstall" && removed === 0) process.exit(0);
+const indent = text === null ? 2 : /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2;
+const out = JSON.stringify(cfg, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+if (out !== text) {
+	// Write through a symlinked settings.json (dotfile managers) instead of replacing the link.
+	const real = text === null ? file : fs.realpathSync(file);
+	const tmp = real + "." + process.pid + ".tmp";
+	fs.writeFileSync(tmp, out, { mode: text === null ? 0o600 : fs.statSync(real).mode & 0o777 });
+	fs.renameSync(tmp, real);
+}
+console.log((mode === "install" ? "hooks " : "unhook ") + file);
+' "$mode" "$settings" "$hook_bin"
+}
+
 if [ -d "$HOME/.claude" ]; then
 	link "$repo/claude/split.md" "$HOME/.claude/commands/split.md"
+	claude_hooks
+fi
+
+# agy (Antigravity CLI) hooks (watch links): merge only our named group into ~/.gemini/config/hooks.json.
+agy_hooks() {
+	hooks_file="$HOME/.gemini/config/hooks.json"
+	if ! command -v node >/dev/null 2>&1; then
+		[ "$mode" = install ] && echo "warning: node not found on PATH; agy watch hooks not installed" >&2
+		return 0
+	fi
+	node -e '
+const fs = require("fs");
+const [mode, file, bin] = process.argv.slice(1);
+const quote = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+const NAME = "herdr-split";
+const want = {
+	PreInvocation: [{ type: "command", command: quote(bin) + " watch-hook agy pre", timeout: 10 }],
+	Stop: [{ type: "command", command: quote(bin) + " watch-hook agy stop", timeout: 10 }],
+};
+const skip = (why) => {
+	if (mode === "install") console.log("skip " + file + ": " + why);
+	console.error("warning: " + file + " " + why + "; agy watch hooks left untouched");
+	process.exit(0);
+};
+let text = null;
+try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") skip("cannot be read (" + e.code + ")"); }
+if (text === null && mode === "uninstall") process.exit(0);
+let cfg = {};
+if (text !== null) {
+	try { cfg = JSON.parse(text); } catch { skip("is not valid JSON"); }
+	if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) skip("is not a JSON object");
+}
+const mine = cfg[NAME];
+if (mine !== undefined && (mine === null || typeof mine !== "object" || Array.isArray(mine) || Object.keys(want).some((e) => mine[e] !== undefined && !Array.isArray(mine[e])))) skip("has a \"" + NAME + "\" group that is not an object of hook lists");
+if (mode === "uninstall") {
+	if (mine === undefined) process.exit(0);
+	delete cfg[NAME];
+} else {
+	// Our group only: every other group is left as it is. Its two flat arrays are rewritten, so a moved install is updated in place.
+	cfg[NAME] = Object.assign(mine ?? {}, want);
+}
+const indent = text === null ? 2 : /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2;
+const out = JSON.stringify(cfg, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+if (out !== text) {
+	// Write through a symlinked hooks.json (dotfile managers) instead of replacing the link.
+	const real = text === null ? file : fs.realpathSync(file);
+	fs.mkdirSync(require("path").dirname(real), { recursive: true });
+	const tmp = real + "." + process.pid + ".tmp";
+	fs.writeFileSync(tmp, out, { mode: text === null ? 0o600 : fs.statSync(real).mode & 0o777 });
+	fs.renameSync(tmp, real);
+}
+console.log((mode === "install" ? "hooks " : "unhook ") + file);
+' "$mode" "$hooks_file" "$(hook_bin_path)"
+}
+
+if [ -d "$HOME/.gemini" ]; then
+	link "$repo/agy/split/SKILL.md" "$HOME/.gemini/config/skills/split/SKILL.md"
+	agy_hooks
 fi
 
 if [ "$mode" = install ]; then

@@ -30,6 +30,7 @@ function deps(over: Partial<SplitDeps> & { pick?: string | undefined } = {}) {
 		notify: [],
 		branched: [],
 		launched: [],
+		cli: [],
 	};
 	const file = session();
 	const d: SplitDeps = {
@@ -51,6 +52,10 @@ function deps(over: Partial<SplitDeps> & { pick?: string | undefined } = {}) {
 			log.launched.push(args);
 			return { pane: "w1:p5", command: "x" };
 		},
+		cli: async (args) => {
+			log.cli.push(args);
+			return { code: 0, out: "", err: "" };
+		},
 		...over,
 	};
 	return { d, log, file };
@@ -59,7 +64,7 @@ function deps(over: Partial<SplitDeps> & { pick?: string | undefined } = {}) {
 test("completions list the known agents and roles by prefix", () => {
 	assert.deepEqual(agentCompletions("g").map((i) => i.value), ["gentle"]);
 	assert.deepEqual(agentCompletions("j").map((i) => i.value), ["judge"]);
-	assert.deepEqual(agentCompletions("").map((i) => i.value), ["claude", "codex", "gentle", "pi", "judge"]);
+	assert.deepEqual(agentCompletions("").map((i) => i.value), ["claude", "codex", "gentle", "pi", "judge", "send", "unwatch"]);
 	assert.equal(agentCompletions("zz"), null);
 });
 
@@ -80,7 +85,7 @@ test("the registered /split completions and description include agents from agen
 	const info = splitCommandInfo(config());
 	assert.deepEqual(info.getArgumentCompletions("a")?.map((i) => i.value), ["aider"]);
 	assert.equal(info.description, `Branch this conversation into another agent in a new Herdr pane: ${slashUsage(listAgents(config()), listRoles(undefined, listAgents(config())))}`);
-	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[<prompt>\]/);
+	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
 	assert.match(splitCommandInfo(undefined).description, /: \/split <claude\|codex\|gentle\|pi\|judge> .*roles: judge\)$/);
 });
 
@@ -267,6 +272,8 @@ test("S6: completions offer project role files with their source; the descriptio
 		["pi", undefined],
 		["critic", join(dir, "critic.md")],
 		["judge", "built-in"],
+		["send", "Announce the turns not announced yet to the observer"],
+		["unwatch", "Close a watch link"],
 	]);
 	const info = splitCommandInfo(undefined, undefined, root);
 	assert.ok(info.description.endsWith(` (ignoring ${join(dir, "judge.md")}: a project role cannot replace the "judge" role from built-in)`), info.description);
@@ -283,4 +290,154 @@ test("S4: /split in Pi warns about ignored role files and still launches; an ign
 	await runSplit("ghost", bad.d);
 	assert.deepEqual(bad.log.notify.at(-1), [`Role "ghost" cannot be used: ${join(dir, "ghost.md")}: it uses unknown agent "vim"`, "error"]);
 	assert.deepEqual(bad.log.launched, []);
+});
+
+test("S4: completions offer send and unwatch by prefix, with no second word", () => {
+	assert.deepEqual(agentCompletions("s").map((i) => [i.value, i.description]), [["send", "Announce the turns not announced yet to the observer"]]);
+	assert.deepEqual(agentCompletions("un").map((i) => [i.value, i.description]), [["unwatch", "Close a watch link"]]);
+	assert.equal(agentCompletions("send "), null);
+	assert.equal(agentCompletions("unwatch "), null);
+	assert.deepEqual(agentCompletions("gentle ").map((i) => i.value), ["gentle judge"]);
+});
+
+test("S1: /split gentle --watch passes the mode after the name and reports the link", async () => {
+	const { d, log, file } = deps({
+		launch: async (args) => {
+			log.launched.push(args);
+			return { pane: "w1:p5", command: "x", watch: { link: "rev", mode: "on-demand" } };
+		},
+	});
+	await runSplit("gentle --name rev --watch", d);
+	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a2", "--branched", "/sessions/branched.jsonl", "--name", "rev", "--watch", "on-demand"]]);
+	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with gentle. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.", "info"]]);
+});
+
+test("S1: --watch=every-turn is passed on, and a link opened by a role is reported too", async () => {
+	const every = deps({ launch: async (args) => (every.log.launched.push(args), { pane: "w1:p5", command: "x", watch: { link: "w-1234abcd", mode: "every-turn" } }) });
+	await runSplit("claude --watch=every-turn", every.d);
+	assert.deepEqual(every.log.launched[0]!.slice(-2), ["--watch", "every-turn"]);
+	assert.deepEqual(every.log.notify, [["Split opened in pane w1:p5 with claude. Watching (every-turn): each finished turn is announced; /split unwatch stops it.", "info"]]);
+	const viaRole = deps({ launch: async (args) => (viaRole.log.launched.push(args), { pane: "w1:p5", command: "x", agent: "gentle", watch: { link: "judge", mode: "every-turn" } }) });
+	await runSplit("judge", viaRole.d);
+	assert.equal(viaRole.log.launched[0]!.includes("--watch"), false);
+	assert.deepEqual(viaRole.log.notify, [["Split opened in pane w1:p5 with gentle. Watching (every-turn): each finished turn is announced; /split unwatch judge stops it.", "info"]]);
+});
+
+test("S1: a link that could not be opened is reported as an error after the split opened", async () => {
+	const { d, log } = deps({ launch: async () => ({ pane: "w1:p5", command: "x", watchError: "link rev already exists" }) });
+	await runSplit("claude --name rev --watch", d);
+	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with claude, but the watch link could not be opened: link rev already exists", "error"]]);
+});
+
+test("S1: an invalid --watch value is reported before anything is picked or launched", async () => {
+	const { d, log } = deps();
+	await runSplit("gentle --watch=always", d);
+	assert.deepEqual(log.notify, [['--watch must be on-demand or every-turn, got "always"', "error"]]);
+	assert.deepEqual(log.launched, []);
+	assert.equal(log.selectOptions, undefined);
+});
+
+const link = (name: string | undefined, observer: string, mode = "on-demand") => ({ link: name ? name : `w-${observer.replace(/\W/g, "")}`, ...(name ? { name } : {}), observer, source: "w1:p1", mode, seq: 0, announced: 0 });
+/** A cli fake: `watch list` answers with `links`, every other call with `result`. */
+function cliWith(links: unknown[], result = { code: 0, out: "", err: "" }) {
+	const calls: string[][] = [];
+	return { calls, cli: async (args: string[]) => (calls.push(args), args[1] === "list" ? { code: 0, out: JSON.stringify(links), err: "" } : result) };
+}
+
+test("S3: /split send announces the only open link of this pane and prints the core's answer", async () => {
+	const c = cliWith([link("rev", "w1:p7")], { code: 0, out: "announced turns 1-2 of link rev\n", err: "" });
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("send", d);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "send", "--link", "rev"]]);
+	assert.deepEqual(log.notify, [["announced turns 1-2 of link rev", "info"]]);
+	assert.deepEqual(log.launched, []);
+	assert.equal(log.selectOptions, undefined);
+});
+
+test("S3: /split send <name> picks the link of that split; an unknown name says so", async () => {
+	const c = cliWith([link("rev", "w1:p7"), link("sec", "w1:p8")], { code: 0, out: "nothing to announce on link sec\n", err: "" });
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("send sec", d);
+	assert.deepEqual(c.calls[1], ["watch", "send", "--link", "sec"]);
+	assert.deepEqual(log.notify, [["nothing to announce on link sec", "info"]]);
+	const unknown = deps({ cli: cliWith([link("rev", "w1:p7")]).cli });
+	await runSplit("send nope", unknown.d);
+	assert.deepEqual(unknown.log.notify, [['No open watch link named "nope" for this conversation.', "error"]]);
+});
+
+test("S3: several links and no name ask which one; cancelling does nothing", async () => {
+	const c = cliWith([link("rev", "w1:p7", "every-turn"), link(undefined, "w1:p9")]);
+	const { d, log } = deps({ cli: c.cli, pick: "rev (pane w1:p7, every-turn)" });
+	await runSplit("send", d);
+	assert.equal(log.selectTitle, "Which watch link?");
+	assert.deepEqual(log.selectOptions, ["rev (pane w1:p7, every-turn)", "w-w1p9 (pane w1:p9, on-demand)"]);
+	assert.deepEqual(c.calls[1], ["watch", "send", "--link", "rev"]);
+	const cancelled = cliWith([link("rev", "w1:p7"), link("sec", "w1:p8")]);
+	const k = deps({ cli: cancelled.cli, pick: undefined });
+	await runSplit("send", k.d);
+	assert.equal(cancelled.calls.length, 1);
+	assert.deepEqual(k.log.notify, [["Cancelled.", "info"]]);
+});
+
+test("S3: with no open link, send says how to start one", async () => {
+	const c = cliWith([]);
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("send", d);
+	assert.equal(c.calls.length, 1);
+	assert.deepEqual(log.notify, [["No watch link is open for this conversation. Start one with /split <agent> --watch.", "error"]]);
+});
+
+test("S3: a failing send shows the core's reason without its prefix", async () => {
+	const c = cliWith([link("rev", "w1:p7")], { code: 1, out: "", err: "herdr-split: the observer pane of link rev no longer exists; link closed\n" });
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("send", d);
+	assert.deepEqual(log.notify, [["the observer pane of link rev no longer exists; link closed", "error"]]);
+});
+
+test("S3: send and unwatch take at most one name and need Herdr", async () => {
+	const c = cliWith([link("rev", "w1:p7")]);
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("send a b", d);
+	await runSplit("unwatch a b", d);
+	assert.deepEqual(log.notify, [["/split send takes at most one name", "error"], ["/split unwatch takes at most one name", "error"]]);
+	assert.deepEqual(c.calls, []);
+	const out = deps({ env: {}, cli: c.cli });
+	await runSplit("send", out.d);
+	assert.deepEqual(out.log.notify, [["/split needs Herdr: run Pi inside a Herdr pane.", "error"]]);
+});
+
+test("S4: /split unwatch closes the link and leaves the observer pane open", async () => {
+	const c = cliWith([link("rev", "w1:p7")]);
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("unwatch rev", d);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "close", "--link", "rev"]]);
+	assert.deepEqual(log.notify, [["Watch link rev closed. The observer pane w1:p7 stays open.", "info"]]);
+});
+
+test("S4: a failed close is reported and the link is still considered open", async () => {
+	const c = cliWith([link("rev", "w1:p7")], { code: 1, out: "", err: "herdr-split: link is busy\n" });
+	const { d, log } = deps({ cli: c.cli });
+	await runSplit("unwatch", d);
+	assert.deepEqual(log.notify, [["Could not close watch link rev: link is busy. The link stays open.", "error"]]);
+});
+
+test("S4: unwatch with no link or an unknown name says so", async () => {
+	const none = deps({ cli: cliWith([]).cli });
+	await runSplit("unwatch", none.d);
+	assert.deepEqual(none.log.notify, [["No watch link is open for this conversation. Start one with /split <agent> --watch.", "error"]]);
+	const unknown = deps({ cli: cliWith([link("rev", "w1:p7")]).cli });
+	await runSplit("unwatch zzz", unknown.d);
+	assert.deepEqual(unknown.log.notify, [['No open watch link named "zzz" for this conversation.', "error"]]);
+});
+
+test("S3: a list failure is reported as a /split failure", async () => {
+	const { d, log } = deps({ cli: async () => ({ code: 1, out: "", err: "herdr-split: boom\n" }) });
+	await runSplit("send", d);
+	assert.deepEqual(log.notify, [["/split failed: boom", "error"]]);
+});
+
+test("S10/S3 preserve: an agent or role starting with send is still just a name (sendmail)", async () => {
+	const { d, log } = deps();
+	await runSplit("sendmail", d);
+	assert.match(log.notify[0]![0], /^Unknown agent "sendmail"/);
 });

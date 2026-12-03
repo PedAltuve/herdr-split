@@ -68,3 +68,24 @@ test("S2: C0 control characters and DEL are removed from the prompt, whitespace 
 	assert.deepEqual(parse("gentle a\x0bb\x0cc\r\nd\te"), { agent: "gentle", prompt: "a b c d e" });
 	assert.deepEqual(parse("gentle \x15\x03"), { agent: "gentle" });
 });
+
+test("S1: --watch is on-demand, --watch=every-turn announces each turn; allowed before the prompt like --name", () => {
+	assert.deepEqual(parse("gentle --watch"), { agent: "gentle", watch: "on-demand" });
+	assert.deepEqual(parse("gentle --watch=on-demand"), { agent: "gentle", watch: "on-demand" });
+	assert.deepEqual(parse("--watch=every-turn judge"), { agent: "judge", watch: "every-turn" });
+	assert.deepEqual(parse("gentle judge --watch=every-turn --name rev only PR 4"), { agent: "gentle", role: "judge", watch: "every-turn", name: "rev", prompt: "only PR 4" });
+	// from the first prompt word on it is literal text; a space-separated mode is prompt text too
+	assert.deepEqual(parse("gentle fix --watch"), { agent: "gentle", prompt: "fix --watch" });
+	assert.deepEqual(parse("gentle --watch every-turn"), { agent: "gentle", watch: "on-demand", prompt: "every-turn" });
+});
+
+test("S1: --watch given twice or with another value is a UsageError", () => {
+	fails("gentle --watch --watch=every-turn", "--watch can be given only once");
+	fails("gentle --watch=always", '--watch must be on-demand or every-turn, got "always"');
+	fails("gentle --watch=", '--watch must be on-demand or every-turn, got ""');
+});
+
+test("S1 preserve: --name still parses next to the other options", () => {
+	assert.deepEqual(parse("gentle --name=rev --watch"), { agent: "gentle", name: "rev", watch: "on-demand" });
+	fails("gentle --name a --name b", "--name can be given only once");
+});

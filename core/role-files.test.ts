@@ -112,7 +112,7 @@ test("S4: invalid role files are skipped with their reason, others still load", 
 		{ name: "empty", source: p("empty.md"), reason: "it has no prompt after the front-matter" },
 		{ name: "ghost", source: p("ghost.md"), reason: 'it uses unknown agent "vim"' },
 		{ name: "junk", source: p("junk.md"), reason: 'front-matter line "not a pair" is not "key: value"' },
-		{ name: "odd", source: p("odd.md"), reason: 'unknown front-matter key "model" (only "agent")' },
+		{ name: "odd", source: p("odd.md"), reason: 'unknown front-matter key "model" (only "agent" and "watch")' },
 		{ name: "open", source: p("open.md"), reason: "the front-matter is not closed with ---" },
 		{ name: "pi", source: p("pi.md"), reason: "it has the same name as an agent" },
 	]);
@@ -431,4 +431,42 @@ test("#12: a project role cannot take the name of an invalid personal role file"
 	assert.deepEqual(roles.map((r) => r.name), []);
 	assert.equal(skipped.find((s) => s.source === join(f.projectDir, "judge.md"))?.reason, `a project role cannot replace the "judge" role from ${join(f.personalDir, "judge.md")}`);
 	assert.throws(() => resolveTarget({ agent: "critic" }, undefined, f.rolesFile, f.cwd), (e) => e instanceof UsageError && e.message.startsWith(`Role "critic" cannot be used: ${join(f.personalDir, "critic.md")}: it has no prompt`));
+});
+
+test("S1/S10: a role file's front-matter takes watch: every-turn or on-demand", () => {
+	const f = fixture({ personal: { "obs.md": "---\nagent: claude\nwatch: every-turn\n---\nObserve.\n", "lazy.md": "---\nwatch: on-demand\n---\nObserve." } });
+	const roles = listRoles(f.rolesFile, listAgents(), f.cwd);
+	assert.deepEqual(roles.find((r) => r.name === "obs"), { name: "obs", agent: "claude", prompt: "Observe.", source: join(f.personalDir, "obs.md"), watch: "every-turn" });
+	assert.equal(roles.find((r) => r.name === "lazy")!.watch, "on-demand");
+	assert.equal("watch" in roles.find((r) => r.name === "judge")!, false);
+});
+
+test("S1: an invalid or empty watch value skips the role file with a reason", () => {
+	const f = fixture({ personal: { "a.md": "---\nwatch: always\n---\nx", "b.md": "---\nwatch:\n---\nx" } });
+	const { roles, skipped } = loadRoles(f.rolesFile, listAgents(), f.cwd);
+	assert.equal(roles.some((r) => r.name === "a" || r.name === "b"), false);
+	assert.deepEqual(skipped.map((s) => [s.name, s.reason]), [
+		["a", 'front-matter "watch" must be on-demand or every-turn, got "always"'],
+		["b", 'front-matter "watch" needs a value'],
+	]);
+});
+
+test("S10: an agent or roles.json role named send or unwatch is a configuration error", () => {
+	for (const name of ["send", "unwatch"]) {
+		const dir = mkdtempSync(join(tmpdir(), "herdr-split-reserved-"));
+		writeFileSync(join(dir, "agents.json"), JSON.stringify({ [name]: { exec: "x" } }));
+		assert.throws(() => listAgents(join(dir, "agents.json")), (e) => e instanceof UsageError && e.message === `Agent "${name}" cannot be used: "send" and "unwatch" are /split subcommands; rename it in agents.json`);
+		const f = fixture({ rolesJson: { [name]: { prompt: "x" } } });
+		assert.throws(() => loadRoles(f.rolesFile, listAgents(), f.cwd), (e) => e instanceof UsageError && e.message === `Role "${name}" cannot be used: "send" and "unwatch" are /split subcommands; rename it in roles.json`);
+	}
+});
+
+test("S10: a role file named send or unwatch is ignored with the same explanation", () => {
+	const f = fixture({ personal: { "send.md": "x" }, project: { "unwatch.md": "y" } });
+	const { roles, skipped } = loadRoles(f.rolesFile, listAgents(), f.cwd);
+	assert.deepEqual(roles.map((r) => r.name), ["judge"]);
+	assert.deepEqual(skipped.map((s) => [s.name, s.reason]), [
+		["send", '"send" and "unwatch" are /split subcommands, so a role file cannot use that name'],
+		["unwatch", '"send" and "unwatch" are /split subcommands, so a role file cannot use that name'],
+	].sort());
 });

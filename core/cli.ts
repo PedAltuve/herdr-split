@@ -7,11 +7,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
-import { lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
+import { addNote, announce, closeLink, drain, forward, listOpen, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
+import { agyUserText, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, sourceAgentFor, type Role } from "./roles.ts";
 import {
 	listAgents,
@@ -70,8 +72,8 @@ function outDir(): string {
 }
 
 function sourceKind(value: string | undefined): SourceKind {
-	if (value === "pi" || value === "claude") return value;
-	throw new UsageError(`--source-kind must be pi or claude, got "${value ?? ""}"`);
+	if (value === "pi" || value === "claude" || value === "agy") return value;
+	throw new UsageError(`--source-kind must be pi, claude or agy, got "${value ?? ""}"`);
 }
 
 function sourcePane(value: string | undefined): string {
@@ -88,6 +90,15 @@ export function findClaudeSession(id: string): string {
 		if (existsSync(file)) return file;
 	}
 	throw new UsageError(`No Claude Code session ${id} under ${root}`);
+}
+
+/** Find an agy (Antigravity CLI) transcript by conversation id under <brain>/<id>/.system_generated/logs/transcript.jsonl. */
+export function findAgySession(id: string): string {
+	if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) throw new UsageError("Invalid agy conversation id");
+	const brain = process.env.HERDR_SPLIT_AGY_BRAIN || join(homedir(), ".gemini", "antigravity-cli", "brain");
+	const file = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
+	if (!existsSync(file)) throw new UsageError(`No agy session ${id} under ${brain}`);
+	return file;
 }
 
 export const OPTIONS = {
@@ -109,6 +120,12 @@ export const OPTIONS = {
 	pane: { type: "string" },
 	"notice-file": { type: "string" },
 	timeout: { type: "string", default: "30000" },
+	link: { type: "string" },
+	observer: { type: "string" },
+	mode: { type: "string" },
+	watch: { type: "string" },
+	from: { type: "string" },
+	text: { type: "string" },
 	json: { type: "boolean", default: false },
 	slash: { type: "boolean", default: false },
 	help: { type: "boolean", short: "h", default: false },
@@ -164,8 +181,24 @@ function spawnNotify(pane: string, notice: string, name?: string): string {
 	return log;
 }
 
+/** The mode a split watches in: the --watch flag wins over the role's `watch:`; undefined means no watch. */
+function watchMode(values: Values, role: Role | undefined): Mode | undefined {
+	const flag = values.watch;
+	if (flag !== undefined && flag !== "on-demand" && flag !== "every-turn") throw new UsageError(`--watch must be on-demand or every-turn, got "${flag}"`);
+	return flag ?? role?.watch;
+}
+
+/** Link id for a watched split: its name when free, else the name plus a suffix; unnamed splits get a generated id. */
+function linkIdFor(name: string | undefined): string | undefined {
+	if (!name) return undefined;
+	return existsSync(join(stateRoot(), name)) ? `${name}-${randomBytes(2).toString("hex")}` : name;
+}
+
 async function launch(values: Values): Promise<void> {
 	const { agent: resolved, role, name } = target(values);
+	const mode = watchMode(values, role);
+	// A broken config.json is a config error: say so before a pane is opened.
+	if (mode) retentionDays();
 	const prompt = normalizePrompt(values.prompt);
 	const kind = sourceKind(values["source-kind"]);
 	const src = sourcePane(values["source-pane"]);
@@ -177,27 +210,65 @@ async function launch(values: Values): Promise<void> {
 	const plan = prepareTarget({ agent, session, cutId, branched: values.branched, outDir: outDir() });
 	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command: plan.command, ratio: ratio(values), focus: !values["no-focus"], name });
 	source ??= await sourceAgent(values, src, kind);
-	const notice = splitNotice({ sourcePane: src, sourceAgent: source, cwd, transcript: plan.transcript, name, role, prompt });
+	let watch: { link: string; mode: Mode } | undefined;
+	let watchError: string | undefined;
+	if (mode) {
+		try {
+			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode });
+			watch = { link: opened.link, mode: opened.mode };
+		} catch (error) {
+			// The pane is already open: the split goes on, without a link, and says so.
+			watchError = (error as Error).message;
+			console.error(`herdr-split: could not open the watch link: ${watchError}`);
+		}
+	}
+	const notice = splitNotice({ sourcePane: src, sourceAgent: source, cwd, transcript: plan.transcript, name, role, prompt, watch: watch !== undefined });
 	const log = spawnNotify(pane, notice, name);
-	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log }));
+	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log, ...(watch ? { watch } : {}), ...(watchError ? { watchError } : {}) }));
 }
 
-/** The agent, role, name and prompt typed after `/split`, read from the Claude Code transcript; never from the command line. */
-function argsFromTranscript(values: Values, kind: SourceKind, file: string): Values {
+interface WatchCommand {
+	command: "send" | "unwatch";
+	words: string[];
+}
+
+/** `/split send|unwatch [<name>]` from Claude Code or agy: the named link, or the only open one (neither can show a picker). */
+async function transcriptWatchCommand({ command, words }: WatchCommand, values: Values): Promise<number> {
+	if (words.length > 1) throw new UsageError(`/split ${command} takes at most one name`);
+	const links = listOpen(sourcePane(values["source-pane"])).filter((l) => words[0] === undefined || l.name === words[0] || l.link === words[0]);
+	const label = (l: { link: string; name?: string }) => l.name ?? l.link;
+	if (links.length === 0) throw new Error(words[0] === undefined ? "No watch link is open for this conversation. Start one with /split <agent> --watch." : `No open watch link named "${words[0]}" for this conversation.`);
+	if (links.length > 1) throw new Error(`Several watch links are open: ${links.map(label).join(", ")}. Run /split ${command} <name> with one of these names.`);
+	const chosen = links[0]!;
+	if (command === "send") return await watch({ ...values, link: chosen.link }, "send");
+	try {
+		closeLink(chosen.link);
+	} catch (e) {
+		throw new Error(`Could not close watch link ${label(chosen)}: ${(e as Error).message}. The link stays open.`);
+	}
+	console.log(`Watch link ${label(chosen)} closed. The observer pane ${chosen.observer} stays open.`);
+	return 0;
+}
+
+/** The agent, role, name and prompt typed after `/split`, read from the Claude Code or agy transcript; never from the command line. */
+function argsFromTranscript(values: Values, kind: SourceKind, file: string): Values | WatchCommand {
 	if (values.agent || values.role || values.name || values.prompt !== undefined) {
 		throw new UsageError("--args-from-transcript cannot be combined with --agent, --role, --name or --prompt");
 	}
-	if (kind !== "claude") throw new UsageError("--args-from-transcript needs --source-kind claude");
+	if (kind !== "claude" && kind !== "agy") throw new UsageError("--args-from-transcript needs --source-kind claude or agy");
 	const args = lastSplitArgs(readSession(kind, file));
 	const agents = listAgents(configFile());
 	const roles = rolesWithWarnings(agents);
 	const usage = `usage: ${slashUsage(agents, roles)}`;
-	if (args === undefined) throw new UsageError(`The last user message in the Claude Code transcript is not a /split invocation\nherdr-split: ${usage}`);
+	if (args === undefined) throw new UsageError(`The last user message in the ${kind === "agy" ? "agy" : "Claude Code"} transcript is not a /split invocation\nherdr-split: ${usage}`);
 	if (!args.trim()) throw new UsageError(usage);
+	// send and unwatch are subcommands, reserved as names, and are routed before any target resolution.
+	const words = args.trim().split(/\s+/);
+	if (words[0] === "send" || words[0] === "unwatch") return { command: words[0], words: words.slice(1) };
 	try {
 		const parsed = parseSplitCommand(args, agents, roles);
 		if (!parsed.agent) throw new UsageError("An agent or role is required");
-		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt };
+		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt, watch: parsed.watch };
 		target(next);
 		return next;
 	} catch (error) {
@@ -206,18 +277,24 @@ function argsFromTranscript(values: Values, kind: SourceKind, file: string): Val
 	}
 }
 
-async function split(values: Values): Promise<void> {
+async function split(values: Values): Promise<number> {
 	let chosen = values["args-from-transcript"] ? undefined : target(values);
 	let prompt = values["args-from-transcript"] ? undefined : normalizePrompt(values.prompt);
 	const kind = sourceKind(values["source-kind"]);
-	const file = values.session || (kind === "claude" && values["session-id"] ? findClaudeSession(values["session-id"]) : undefined);
+	const sessionId = values["session-id"];
+	const file = values.session || (sessionId && kind === "claude" ? findClaudeSession(sessionId) : sessionId && kind === "agy" ? findAgySession(sessionId) : undefined);
 	if (values["args-from-transcript"]) {
 		if (!file) throw new UsageError("--session or --session-id is required");
-		values = argsFromTranscript(values, kind, file);
+		const typed = argsFromTranscript(values, kind, file);
+		if ("command" in typed) return await transcriptWatchCommand(typed, values);
+		values = typed;
 		chosen = target(values);
 		prompt = normalizePrompt(values.prompt);
 	}
 	const { agent: resolved, role, name } = chosen!;
+	const mode = watchMode(values, role);
+	// A broken config.json is a config error: say so before a pane is opened.
+	if (mode) retentionDays();
 	const src = sourcePane(values["source-pane"]);
 	if (!file) throw new UsageError("--session or --session-id is required");
 	const session = readSession(kind, file);
@@ -242,10 +319,26 @@ async function split(values: Values): Promise<void> {
 		"--source-pane", src,
 		"--source-agent", source,
 		...(promptFile ? ["--prompt-file", promptFile] : []),
+		...(mode ? ["--watch", mode] : []),
 	];
 	const command = args.map(shellQuote).join(" ");
 	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command, ratio: ratio(values), focus: !values["no-focus"], name });
-	console.log(`herdr-split: pick the branch point in pane ${pane}; ${agent.name} starts there after you choose.`);
+	let watching = "";
+	if (mode) {
+		// The observer is the new pane; the picker inside it only needs to know it is watching.
+		try {
+			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode });
+			const who = name ? ` ${name}` : "";
+			watching = opened.mode === "every-turn"
+				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
+				: ` Watching (on-demand): /split send${who} announces the new turns; /split unwatch${who} stops it.`;
+		} catch (error) {
+			console.error(`herdr-split: could not open the watch link: ${(error as Error).message}`);
+			watching = ` The watch link could not be opened: ${(error as Error).message}`;
+		}
+	}
+	console.log(`herdr-split: pick the branch point in pane ${pane}; ${agent.name} starts there after you choose.${watching}`);
+	return 0;
 }
 
 /** Runs inside the new pane: choose a turn with fzf, then become the target agent. */
@@ -277,7 +370,7 @@ async function pick(values: Values): Promise<number> {
 	}
 	const cwd = session.cwd || process.cwd();
 	const plan = prepareTarget({ agent, session, cutId: turn.cutId, outDir: outDir() });
-	spawnNotify(self, splitNotice({ sourcePane: src, sourceAgent: values["source-agent"] || kind, cwd, transcript: plan.transcript, name, role, prompt }), name);
+	spawnNotify(self, splitNotice({ sourcePane: src, sourceAgent: values["source-agent"] || kind, cwd, transcript: plan.transcript, name, role, prompt, watch: values.watch !== undefined }), name);
 	const run = spawnSync("sh", ["-c", plan.command], { stdio: "inherit", cwd });
 	return run.status ?? 1;
 }
@@ -286,6 +379,194 @@ async function notify(values: Values): Promise<void> {
 	const notice = readFileSync(required(values, "notice-file"), "utf8");
 	await waitAndNotify(herdr, { pane: required(values, "pane"), notice, timeoutMs: Number(values.timeout), intervalMs: 500, name: checkName(values.name) });
 	console.log(`notice submitted to ${values.pane}`);
+}
+
+/** Announce detached, so a source hook never waits for herdr; its output goes to the link's announce.log (owner-only). */
+function spawnAnnounce(link: string): void {
+	const fd = openSync(join(stateRoot(), link, "announce.log"), "a", 0o600);
+	spawn(process.execPath, [CLI, "watch", "send", "--link", link], { detached: true, stdio: ["ignore", fd, fd], env: process.env }).unref();
+}
+
+async function readStdin(): Promise<string> {
+	let text = "";
+	for await (const chunk of process.stdin) text += chunk;
+	return text;
+}
+
+/** Internal `watch <action>`: the link store behind /split --watch and the source adapters. */
+async function watch(values: Values, action: string | undefined): Promise<number> {
+	const link = () => required(values, "link");
+	switch (action) {
+		case "open": {
+			const opened = openLink({ link: values.link, observer: required(values, "observer"), source: required(values, "source-pane"), mode: values.mode });
+			console.log(JSON.stringify(opened));
+			return 0;
+		}
+		case "forward": {
+			let turn: { source?: unknown; prompt?: unknown; reply?: unknown };
+			try {
+				turn = JSON.parse(await readStdin());
+				if (turn === null || typeof turn !== "object" || Array.isArray(turn)) throw new Error("expected a JSON object");
+			} catch (e) {
+				throw new UsageError(`watch forward reads {"source","prompt","reply"} as JSON on stdin: ${(e as Error).message}`);
+			}
+			const done = forward(link(), turn);
+			if (done?.announce) spawnAnnounce(link());
+			return 0;
+		}
+		case "send": {
+			const r = announce(link());
+			if (r.status === "sent") console.log(`announced ${r.from === r.to ? `turn ${r.to}` : `turns ${r.from}-${r.to}`} of link ${link()}`);
+			else if (r.status === "nothing") console.log(`nothing to announce on link ${link()}`);
+			else if (r.status === "in-progress") console.log(`an announce is already running on link ${link()}; it announces these turns when it finishes`);
+			else if (r.status === "closed-link") console.error(`herdr-split: link ${link()} is closed`);
+			else if (r.status === "observer-gone") console.error(`herdr-split: the observer pane of link ${link()} no longer exists; link closed`);
+			else console.error(`herdr-split: ${r.message}; the link stays open`);
+			return r.status === "sent" || r.status === "nothing" || r.status === "in-progress" ? 0 : 1;
+		}
+		case "drain":
+			process.stdout.write(drain(link()));
+			return 0;
+		case "close":
+			closeLink(link());
+			return 0;
+		case "list":
+			console.log(JSON.stringify(listOpen(values["source-pane"])));
+			return 0;
+		default:
+			throw new UsageError(`watch needs one of open|forward|send|drain|close|list${action ? ` (unknown action "${action}")` : ""}`);
+	}
+}
+
+/**
+ * Internal `watch-hook claude prompt|stop`: Claude Code's UserPromptSubmit / Stop hooks (hook JSON on stdin).
+ * `prompt` remembers the prompt and prints the pending observer notes (Claude adds stdout to the context); `stop`
+ * forwards the finished turn to every open link of this pane. It runs on every prompt, so it does nothing (no
+ * stdin read, no output) without HERDR_PANE_ID or an open link, and it never fails: problems go to one stderr line.
+ */
+async function watchHook(source: string | undefined, event: string | undefined): Promise<number> {
+	if (source === "agy") return await agyHook(event);
+	try {
+		if (source !== "claude" || (event !== "prompt" && event !== "stop")) throw new Error(`expected "claude prompt" or "claude stop", got "${[source, event].filter(Boolean).join(" ")}"`);
+		const pane = process.env.HERDR_PANE_ID;
+		if (!pane) return 0;
+		const links = listOpen(pane);
+		if (!links.length) return 0;
+		let input: { session_id?: unknown; prompt?: unknown; last_assistant_message?: unknown };
+		try {
+			input = JSON.parse(await readStdin());
+			if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("expected a JSON object");
+		} catch (e) {
+			throw new Error(`cannot read the hook input: ${(e as Error).message}`);
+		}
+		const session = typeof input.session_id === "string" ? input.session_id : "";
+		const problems: string[] = [];
+		let out = "";
+		for (const { link } of links) {
+			try {
+				if (event === "prompt") {
+					try {
+						rememberPrompt(link, session, typeof input.prompt === "string" ? input.prompt : "");
+					} catch (e) {
+						problems.push((e as Error).message);
+					}
+					// A /split turn is not a conversation turn: its notes wait for the next prompt, and its stop forwards nothing.
+					if (!isSplitInvocation(typeof input.prompt === "string" ? input.prompt : "")) out += drain(link);
+				} else {
+					let prompt = "";
+					try {
+						prompt = recallPrompt(link, session);
+					} catch (e) {
+						problems.push((e as Error).message);
+					}
+					if (isSplitInvocation(prompt)) continue;
+					const done = forward(link, { source: "claude", prompt, reply: input.last_assistant_message });
+					if (done?.announce) spawnAnnounce(link);
+				}
+			} catch (e) {
+				problems.push(`link ${link}: ${(e as Error).message}`);
+			}
+		}
+		if (out) process.stdout.write(out);
+		if (problems.length) throw new Error([...new Set(problems)].join("; "));
+	} catch (e) {
+		console.error(`herdr-split: watch-hook: ${((e as Error).message || String(e)).replace(/\s+/g, " ")}`);
+	}
+	return 0;
+}
+
+/** The prompt of the turn an agy hook runs in: `lastUserInput` (plain), else the last user step of the transcript. */
+function agyPrompt(input: { lastUserInput?: unknown; transcriptPath?: unknown }): string {
+	if (typeof input.lastUserInput === "string") return agyUserText(input.lastUserInput);
+	if (typeof input.transcriptPath !== "string") return "";
+	return readSession("agy", input.transcriptPath).path.findLast((e) => e.role === "user")?.text ?? "";
+}
+
+/**
+ * Internal `watch-hook agy pre|stop`: agy's PreInvocation / Stop hooks (hook JSON on stdin; stdout must be JSON).
+ * `pre` injects the pending observer notes of every open link of this pane as a system step, only on the first model
+ * call of a turn (invocationNum 0); `stop` forwards the finished turn (lastUserInput plus the last model text of the
+ * transcript) to every open link. A /split turn does neither. It always prints `{}` or one JSON object and exits 0;
+ * it does nothing (no stdin read) without HERDR_PANE_ID or an open link, and a problem is one stderr line.
+ */
+async function agyHook(event: string | undefined): Promise<number> {
+	let out = "{}";
+	try {
+		if (event !== "pre" && event !== "stop") throw new Error(`expected "agy pre" or "agy stop", got "agy${event ? ` ${event}` : ""}"`);
+		const pane = process.env.HERDR_PANE_ID;
+		const links = pane ? listOpen(pane) : [];
+		if (!links.length) return finish(out);
+		let input: { invocationNum?: unknown; lastUserInput?: unknown; transcriptPath?: unknown };
+		try {
+			input = JSON.parse(await readStdin());
+			if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("expected a JSON object");
+		} catch (e) {
+			throw new Error(`cannot read the hook input: ${(e as Error).message}`);
+		}
+		if (event === "pre") {
+			if (input.invocationNum !== 0 || isSplitInvocation(agyPrompt(input))) return finish(out);
+			const problems: string[] = [];
+			let notes = "";
+			for (const { link } of links) {
+				try {
+					notes += drain(link);
+				} catch (e) {
+					problems.push(`link ${link}: ${(e as Error).message}`);
+				}
+			}
+			if (notes) out = JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: notes } }] });
+			if (problems.length) throw new Error([...new Set(problems)].join("; "));
+			return finish(out);
+		}
+		const problems: string[] = [];
+		const prompt = agyPrompt(input);
+		if (isSplitInvocation(prompt)) return finish(out);
+		let reply = "";
+		try {
+			if (typeof input.transcriptPath !== "string") throw new Error("the hook input has no transcriptPath");
+			const path = readSession("agy", input.transcriptPath).path;
+			reply = path.slice(path.findLastIndex((e) => e.role === "user") + 1).findLast((e) => e.role === "assistant" && e.text.trim())?.text ?? "";
+		} catch (e) {
+			problems.push(`cannot read the transcript: ${(e as Error).message}`);
+		}
+		for (const { link } of links) {
+			try {
+				const done = forward(link, { source: "agy", prompt, reply });
+				if (done?.announce) spawnAnnounce(link);
+			} catch (e) {
+				problems.push(`link ${link}: ${(e as Error).message}`);
+			}
+		}
+		if (problems.length) throw new Error([...new Set(problems)].join("; "));
+	} catch (e) {
+		console.error(`herdr-split: watch-hook: ${((e as Error).message || String(e)).replace(/\s+/g, " ")}`);
+	}
+	return finish(out);
+}
+
+function finish(out: string): number {
+	process.stdout.write(out);
+	return 0;
 }
 
 /** `--prompt -x` is ambiguous to parseArgs; pass a single-dash value as `--prompt=-x`. Anything starting with `--` stays an option. */
@@ -316,16 +597,20 @@ export async function main(argv: string[]): Promise<number> {
 			else if (values.slash) console.log(`herdr-split: usage: ${slashUsage(agents, roles)}`);
 			else process.stdout.write(helpText(agents, roles));
 		} else if (command === "launch") await launch(values);
-		else if (command === "split") await split(values);
+		else if (command === "split") return await split(values);
 		else if (command === "pick") return await pick(values);
 		else if (command === "notify") await notify(values);
+		else if (command === "note") {
+			addNote(required(values, "link"), required(values, "from"), required(values, "text"));
+		} else if (command === "watch") return await watch(values, positionals[1]);
+		else if (command === "watch-hook") return await watchHook(positionals[1], positionals[2]);
 		else if (command === "roles") {
 			const rolesFile = configFile("roles.json");
 			const { roles, skipped } = loadRoles(rolesFile, listAgents(configFile()));
 			for (const s of skipped) console.error(`herdr-split: ignoring ${s.source}: ${s.reason}`);
 			// A role file's body is Markdown over several lines; roles.json and built-in prompts stay as they are.
 			const shown = (r: Role) => (r.source === "built-in" || r.source === rolesFile ? r.prompt : r.prompt.replace(/\s+/g, " ").trim());
-			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}`);
+			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}${r.watch ? `\twatch=${r.watch}` : ""}`);
 			for (const s of skipped) console.log(`${s.name}\t-\tignored: ${s.reason}\t${s.source}`);
 		} else if (command === "agents") {
 			for (const a of listAgents(configFile())) console.log(`${a.name}\t${a.exec}`);
