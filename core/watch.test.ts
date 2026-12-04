@@ -610,7 +610,7 @@ test("S14 preserve: a link that stays open keeps its turns, prompts and notes", 
 test("S15: notes reject Unicode format characters (bidi, isolates, zero-width, BOM) with exit 2, leaving the inbox unchanged", () => {
 	const sb = sandbox();
 	sb.open("fmt");
-	for (const ch of ["\u202e", "\u202a", "\u2066", "\u2069", "\u200b", "\u200d", "\u200e", "\u200f", "\ufeff", "\u00ad", "\u2060"]) {
+	for (const ch of ["\u202e", "\u202a", "\u2066", "\u2069", "\u200b", "\u200e", "\u200f", "\ufeff", "\u00ad", "\u2060"]) {
 		const r = sb.run(["note", "--link", "fmt", "--from", "critic", `--text=ok${ch}ok`]);
 		assert.equal(r.status, 2, JSON.stringify(ch));
 		assert.equal(r.stdout, "");
@@ -619,7 +619,12 @@ test("S15: notes reject Unicode format characters (bidi, isolates, zero-width, B
 	assert.deepEqual(readdirSync(join(sb.root, "fmt", "notes")), []);
 	// Ordinary non-ASCII text, emoji and combining marks stay valid.
 	assert.equal(sb.run(["note", "--link", "fmt", "--from", "critic", "--text", "revisá la función: añadir ✓ é 日本語"]).status, 0);
-	assert.equal(readdirSync(join(sb.root, "fmt", "notes")).length, 1);
+	// Joiners that build emoji and words (ZWJ U+200D, ZWNJ U+200C) and emoji tag sequences (U+E0020-U+E007F) are text, not tricks.
+	for (const text of ["family \u{1f468}\u200d\u{1f469}\u200d\u{1f467}", "rainbow \u{1f3f3}\ufe0f\u200d\u{1f308}", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "scotland \u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"]) {
+		const r = sb.run(["note", "--link", "fmt", "--from", "critic", "--text", text]);
+		assert.deepEqual([r.status, r.stderr], [0, ""], text);
+	}
+	assert.equal(readdirSync(join(sb.root, "fmt", "notes")).length, 5);
 });
 
 test("S24: clearing a stale guard never removes a fresh guard another process created meanwhile; a stale one is cleared", () => {

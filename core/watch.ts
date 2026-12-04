@@ -57,8 +57,12 @@ export interface Link {
 const LINK_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const FROM_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-/** Unicode format characters (category Cf): bidi overrides and isolates, zero-width characters, BOM. They can hide or reorder text in a note. */
-const FORMAT = /\p{Cf}/u;
+/**
+ * Unicode format characters (category Cf): bidi overrides and isolates, zero-width spaces, BOM. They can hide or reorder
+ * text in a note. The joiners that build emoji and words (ZWNJ U+200C, ZWJ U+200D) and emoji tag sequences
+ * (U+E0020-U+E007F) are text, so they stay allowed.
+ */
+const FORMAT = /(?![\u200c\u200d\u{e0020}-\u{e007f}])\p{Cf}/u;
 
 export function stateRoot(): string {
 	return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "herdr-split", "watch");

@@ -615,7 +615,9 @@ async function agyHook(event: string | undefined): Promise<number> {
 		if (typed !== undefined && normalized(typed) !== normalized(prompt)) throw new Error("the transcript does not end with this prompt yet (it lags)");
 		if (isSplitInvocation(prompt)) return finish(out);
 		const reply = path.slice(at + 1).findLast((e) => e.role === "assistant" && e.text.trim())?.text ?? "";
-		const step = Number(path[at]!.id);
+		// Only a real integer step id: Number("") or Number(null) would be 0 and block every later turn.
+		const id = path[at]!.id;
+		const step = /^\d+$/.test(id) ? Number(id) : Number.NaN;
 		let lagging = false;
 		for (const { link } of mine) {
 			try {
