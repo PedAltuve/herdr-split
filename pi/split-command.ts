@@ -101,7 +101,7 @@ const withoutPrefix = (text: string) => text.trim().replace(/^herdr-split: /, ""
 
 /** The link a `/split send|unwatch [<name>]` is about: the named one, the only one, or the one the user picks. */
 async function chooseLink(deps: SplitDeps, name: string | undefined): Promise<OpenLink | undefined> {
-	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!]);
+	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!, "--source-session", deps.sessionFile]);
 	if (listed.code !== 0) throw new Error(withoutPrefix(listed.err || listed.out));
 	const links = (JSON.parse(listed.out) as OpenLink[]).filter((l) => name === undefined || l.name === name || l.link === name);
 	if (links.length === 0) {

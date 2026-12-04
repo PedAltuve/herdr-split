@@ -26,7 +26,7 @@ function setup(opts: { env?: Record<string, string | undefined>; links?: { link:
 
 const notified: [string, string][] = [];
 const entry = (role: string, content: unknown) => ({ type: "message", message: { role, content } });
-const ctx = (branch: unknown[]) => ({ sessionManager: { getBranch: () => branch }, ui: { notify: (m: string, l: string) => notified.push([m, l]) } });
+const ctx = (branch: unknown[], file: string | null = "/sessions/a.jsonl") => ({ sessionManager: { getBranch: () => branch, getSessionFile: () => file ?? undefined }, ui: { notify: (m: string, l: string) => notified.push([m, l]) } });
 
 test("S7: a settled turn is forwarded to every open link of this pane: last prompt + final assistant text", async () => {
 	const { handlers, calls } = setup({ links: [{ link: "rev" }, { link: "sec" }] });
@@ -97,6 +97,31 @@ test("S2: with no open link a prompt and a settled turn spawn no process at all;
 		cli("watch", "close", "--link", "mine");
 		calls.length = 0;
 		await turn();
+		assert.deepEqual(calls, []);
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+});
+
+test("S5: the adapter lists the links of this pane for its own session file; another conversation's links are neither drained nor forwarded to", async () => {
+	const state = mkdtempSync(join(tmpdir(), "herdr-split-pi-state-"));
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = state;
+	try {
+		const handlers: Record<string, Handler> = {};
+		const calls: string[][] = [];
+		const run = async (args: string[]): Promise<CliResult> => (calls.push(args), { code: 0, out: "", err: "" });
+		registerWatch({ on: (name: string, h: Handler) => (handlers[name] = h) } as never, { run, env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
+		const cli = (...args: string[]) => assert.equal(spawnSync(BIN, args, { env: { ...process.env, XDG_STATE_HOME: state }, encoding: "utf8" }).status, 0);
+		cli("watch", "open", "--link", "mine", "--observer", "w1:p8", "--source-pane", "w1:p1", "--source-session", "/sessions/a.jsonl");
+		cli("watch", "open", "--link", "theirs", "--observer", "w1:p9", "--source-pane", "w1:p1", "--source-session", "/sessions/b.jsonl");
+		await handlers.before_agent_start!({ messageType: "user" }, ctx([]));
+		await handlers.agent_settled!({ aborted: false }, ctx([entry("user", "x"), entry("assistant", "y")]));
+		assert.deepEqual(calls.map((c) => c.slice(0, 4)), [["watch", "drain", "--link", "mine"], ["watch", "forward", "--link", "mine"]]);
+		calls.length = 0;
+		await handlers.before_agent_start!({ messageType: "user" }, ctx([], "/sessions/new.jsonl"));
+		await handlers.agent_settled!({ aborted: false }, ctx([entry("user", "x")], null));
 		assert.deepEqual(calls, []);
 	} finally {
 		if (before === undefined) delete process.env.XDG_STATE_HOME;

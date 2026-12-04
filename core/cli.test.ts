@@ -23,7 +23,7 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
 const k = a.slice(0, 2).join(" ");
 const out = {
   "pane layout": { result: { layout: { panes: [{ pane_id: "w1:p1", rect: { width: 200, height: 50 } }] } } },
-  "pane split": { result: { pane: { pane_id: "w1:p7" } } },
+  "pane split": { result: { pane: { pane_id: "w1:p7", terminal_id: "term_7" } } },
   "agent get": { result: { agent: { agent_status: "idle", ...(process.env.FAKE_AGENT ? { agent: process.env.FAKE_AGENT } : {}) } } },
 }[k] || {};
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
@@ -1267,4 +1267,37 @@ test("S1 followup: a bare --watch with a project role that has no watch: is on-d
 	mkdirSync(noRepo);
 	assert.equal(fromTranscriptIn(personal, noRepo, "obs").status, 0);
 	assert.deepEqual(watchList(personal).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+});
+
+// ---- watch follow-ups S5: link identity ----
+
+const watchRows = (sb: ReturnType<typeof sandbox>) => JSON.parse(spawnSync(BIN, ["watch", "list", "--source-pane", "w1:p1"], { env: sb.env, encoding: "utf8" }).stdout) as { link: string; sourceSession?: string; observerTerminal?: string }[];
+
+test("S5: launch, Claude and agy splits record the source conversation and the observer terminal", () => {
+	const sb = sandbox();
+	const session = piSession(sb.dir);
+	const res = spawnSync(BIN, ["launch", "--source-kind", "pi", "--session", session, "--cut", "a1", "--source-agent", "gentle-shell", "--agent", "claude", "--name", "pi-rev", "--watch", "on-demand"], { env: sb.env, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(watchRows(sb).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["pi-rev", session, "term_7"]]);
+	const claude = sandbox();
+	assert.equal(fromTranscript(claude, [hi, slashEntry("s1", "u", "gentle --name cl --watch")]).status, 0);
+	assert.deepEqual(watchRows(claude).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["cl", "sid", "term_7"]]);
+	const agy = sandbox();
+	assert.equal(fromAgy(agy, [...agyHi, agyUserStep(2, "/split gentle --name ag --watch")]).status, 0);
+	assert.deepEqual(watchRows(agy).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["ag", "conv-1", "term_7"]]);
+});
+
+test("S5: /split send and unwatch from Claude only see the links of this conversation", () => {
+	const sb = sandbox();
+	const open = (link: string, session: string) => assert.equal(spawnSync(BIN, ["watch", "open", "--link", link, "--observer", "w1:p8", "--source-pane", "w1:p1", "--source-session", session], { env: sb.env, encoding: "utf8" }).status, 0);
+	open("elsewhere", "other-conversation");
+	const none = fromTranscript(sb, [hi, slashEntry("s1", "u", "unwatch")]);
+	assert.deepEqual([none.status, none.stdout, none.stderr], [1, "", "herdr-split: No watch link is open for this conversation. Start one with /split <agent> --watch.\n"]);
+	const named = fromTranscript(sb, [hi, slashEntry("s1", "u", "send elsewhere")]);
+	assert.deepEqual([named.status, named.stdout, named.stderr], [1, "", 'herdr-split: No open watch link named "elsewhere" for this conversation.\n']);
+	assert.deepEqual(watchRows(sb).map((l) => l.link), ["elsewhere"]);
+	open("mine", "sid");
+	const closed = fromTranscript(sb, [hi, slashEntry("s1", "u", "unwatch")]);
+	assert.deepEqual([closed.status, closed.stdout, closed.stderr], [0, "Watch link mine closed. The observer pane w1:p8 stays open.\n", ""]);
+	assert.deepEqual(watchRows(sb).map((l) => l.link), ["elsewhere"]);
 });

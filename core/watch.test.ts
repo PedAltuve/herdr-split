@@ -21,6 +21,7 @@ const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
 const k = a.slice(0, 2).join(" ");
 if (process.env.FAKE_GONE && k === "pane get") { process.stdout.write(JSON.stringify({ error: { code: "pane_not_found", message: "no such pane" } })); process.exit(1); }
+if (process.env.FAKE_TERMINAL && k === "pane get") { process.stdout.write(JSON.stringify({ result: { pane: { pane_id: a[2], terminal_id: process.env.FAKE_TERMINAL } } })); process.exit(0); }
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
 process.stdout.write("{}");
 `,
@@ -404,4 +405,50 @@ test("HERDR_BIN_PATH is ignored: only HERDR_SPLIT_HERDR selects the herdr binary
 	const r = sb.run(["watch", "send", "--link", "hb"], { env: { HERDR_BIN_PATH: join(sb.dir, "nope") } });
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(sb.prompts().length, 1);
+});
+
+// ---- watch follow-ups S5: a link is bound to the source conversation and to the observer's terminal ----
+
+const listRows = (sb: ReturnType<typeof sandbox>, ...extra: string[]) => JSON.parse(sb.run(["watch", "list", "--source-pane", "w1:p1", ...extra]).stdout) as { link: string; sourceSession?: string; observerTerminal?: string }[];
+
+test("S5: open records the source conversation and the observer terminal; list only matches the caller's conversation, and old links match by pane", () => {
+	const sb = sandbox();
+	const open = (link: string, ...extra: string[]) => assert.equal(sb.run(["watch", "open", "--link", link, "--observer", "w1:p7", "--source-pane", "w1:p1", ...extra]).status, 0);
+	open("conv-a", "--source-session", "sA", "--observer-terminal", "t1");
+	open("conv-b", "--source-session", "sB");
+	open("old");
+	assert.deepEqual(listRows(sb, "--source-session", "sA").map((l) => l.link), ["conv-a", "old"]);
+	assert.deepEqual(listRows(sb, "--source-session", "sB").map((l) => l.link), ["conv-b", "old"]);
+	assert.deepEqual(listRows(sb, "--source-session", "sC").map((l) => l.link), ["old"]);
+	assert.deepEqual(listRows(sb).map((l) => l.link), ["conv-a", "conv-b", "old"]);
+	const row = listRows(sb)[0]!;
+	assert.deepEqual([row.sourceSession, row.observerTerminal], ["sA", "t1"]);
+	const old = listRows(sb)[2]!;
+	assert.equal("sourceSession" in old || "observerTerminal" in old, false);
+});
+
+test("S5: an observer pane whose terminal changed counts as gone: the link closes like pane_not_found, nothing is announced", () => {
+	const sb = sandbox();
+	assert.equal(sb.run(["watch", "open", "--link", "t", "--observer", "w1:p7", "--source-pane", "w1:p1", "--observer-terminal", "t1"]).status, 0);
+	sb.turn("t", 1);
+	const before = readFileSync(join(sb.root, "t", "turns.jsonl"), "utf8");
+	const r = sb.run(["watch", "send", "--link", "t"], { env: { FAKE_TERMINAL: "t2" } });
+	assert.deepEqual([r.status, r.stdout, r.stderr], [1, "", "herdr-split: the observer pane of link t no longer exists; link closed\n"]);
+	const l = JSON.parse(readFileSync(join(sb.root, "t", "link.json"), "utf8"));
+	assert.deepEqual([l.closed, l.announced, l.seq], [true, 0, 1]);
+	assert.equal(readFileSync(join(sb.root, "t", "turns.jsonl"), "utf8"), before);
+	assert.equal(sb.prompts().length, 0);
+	assert.deepEqual(listRows(sb), []);
+});
+
+test("S5: the same terminal, an unknown terminal and a link without a recorded one still announce", () => {
+	const sb = sandbox();
+	for (const [link, extra] of [["same", ["--observer-terminal", "t1"]], ["unk", ["--observer-terminal", "t1"]], ["old", []]] as const) {
+		assert.equal(sb.run(["watch", "open", "--link", link, "--observer", "w1:p7", "--source-pane", "w1:p1", ...extra]).status, 0);
+		sb.turn(link, 1);
+	}
+	assert.equal(sb.run(["watch", "send", "--link", "same"], { env: { FAKE_TERMINAL: "t1" } }).stdout, "announced turn 1 of link same\n");
+	assert.equal(sb.run(["watch", "send", "--link", "unk"]).stdout, "announced turn 1 of link unk\n");
+	assert.equal(sb.run(["watch", "send", "--link", "old"], { env: { FAKE_TERMINAL: "anything" } }).stdout, "announced turn 1 of link old\n");
+	assert.equal(sb.prompts().length, 3);
 });

@@ -164,7 +164,7 @@ async function call(herdr: Herdr, args: string[]): Promise<any> {
 /** Split the source pane (dwindle), then run `command` in the new pane. Returns its id. */
 export async function openSplitPane(
 	herdr: Herdr,
-	opts: { sourcePane: string; cwd: string; command: string; ratio: number; focus: boolean; name?: string; warn?: (message: string) => void },
+	opts: { sourcePane: string; cwd: string; command: string; ratio: number; focus: boolean; name?: string; warn?: (message: string) => void; /** Called with the new pane's `terminal_id` when herdr returns one. */ onTerminal?: (terminal: string) => void },
 ): Promise<string> {
 	const layout = await call(herdr, ["pane", "layout", "--pane", opts.sourcePane]);
 	const panes: { pane_id: string; rect: { width: number; height: number } }[] = layout?.result?.layout?.panes ?? [];
@@ -183,6 +183,8 @@ export async function openSplitPane(
 	]);
 	const pane = split?.result?.pane?.pane_id;
 	if (typeof pane !== "string") throw new Error("herdr pane split returned no pane id");
+	const terminal = split?.result?.pane?.terminal_id;
+	if (typeof terminal === "string" && terminal) opts.onTerminal?.(terminal);
 	if (opts.name) {
 		// Best effort: the pane exists, so a label that fails must not stop the agent from starting.
 		try {

@@ -346,9 +346,9 @@ function cliWith(links: unknown[], result = { code: 0, out: "", err: "" }) {
 
 test("S3: /split send announces the only open link of this pane and prints the core's answer", async () => {
 	const c = cliWith([link("rev", "w1:p7")], { code: 0, out: "announced turns 1-2 of link rev\n", err: "" });
-	const { d, log } = deps({ cli: c.cli });
+	const { d, log, file } = deps({ cli: c.cli });
 	await runSplit("send", d);
-	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "send", "--link", "rev"]]);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1", "--source-session", file], ["watch", "send", "--link", "rev"]]);
 	assert.deepEqual(log.notify, [["announced turns 1-2 of link rev", "info"]]);
 	assert.deepEqual(log.launched, []);
 	assert.equal(log.selectOptions, undefined);
@@ -408,9 +408,9 @@ test("S3: send and unwatch take at most one name and need Herdr", async () => {
 
 test("S4: /split unwatch closes the link and leaves the observer pane open", async () => {
 	const c = cliWith([link("rev", "w1:p7")]);
-	const { d, log } = deps({ cli: c.cli });
+	const { d, log, file } = deps({ cli: c.cli });
 	await runSplit("unwatch rev", d);
-	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "close", "--link", "rev"]]);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1", "--source-session", file], ["watch", "close", "--link", "rev"]]);
 	assert.deepEqual(log.notify, [["Watch link rev closed. The observer pane w1:p7 stays open.", "info"]]);
 });
 

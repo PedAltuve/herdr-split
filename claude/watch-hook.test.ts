@@ -155,3 +155,35 @@ test("S5/S7: a /split turn never drains the notes and is never forwarded; the ne
 	hook(sb, "stop", { session_id: "s1", last_assistant_message: "built" });
 	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["build it", "built"]]);
 });
+
+// ---- watch follow-ups S5: only the conversation that opened the link forwards to it and drains from it ----
+
+const openFor = (sb: ReturnType<typeof sandbox>, link: string, session?: string) =>
+	assert.equal(cli(sb, ["watch", "open", "--link", link, "--observer", "w1:p7", "--source-pane", "w1:p1", ...(session ? ["--source-session", session] : [])]).status, 0);
+
+test("S5: another conversation in the same pane neither drains the notes nor forwards turns nor keeps prompts; the owner still does", () => {
+	const sb = sandbox();
+	openFor(sb, "rev", "sA");
+	cli(sb, ["note", "--link", "rev", "--from", "obs", "--text", "for sA only"]);
+	const foreignPrompt = hook(sb, "prompt", { session_id: "sB", prompt: "other work" });
+	assert.deepEqual([foreignPrompt.status, foreignPrompt.stdout, foreignPrompt.stderr], [0, "", ""]);
+	assert.equal(existsSync(join(sb.link, "rev", "prompt-sB.txt")), false);
+	const foreignStop = hook(sb, "stop", { session_id: "sB", last_assistant_message: "done" });
+	assert.deepEqual([foreignStop.status, foreignStop.stdout, foreignStop.stderr], [0, "", ""]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	const mine = hook(sb, "prompt", { session_id: "sA", prompt: "my work" });
+	assert.match(mine.stdout, /1\. \[obs\] for sA only/);
+	hook(sb, "stop", { session_id: "sA", last_assistant_message: "mine done" });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["my work", "mine done"]]);
+	const noId = hook(sb, "stop", { last_assistant_message: "x" });
+	assert.deepEqual([noId.status, noId.stdout], [0, ""]);
+	assert.equal(turns(sb, "rev").length, 1);
+});
+
+test("S5: a link opened without a conversation identity (an old link) matches any conversation of its pane", () => {
+	const sb = sandbox();
+	openFor(sb, "old");
+	hook(sb, "prompt", { session_id: "sX", prompt: "p" });
+	hook(sb, "stop", { session_id: "sX", last_assistant_message: "r" });
+	assert.deepEqual(turns(sb, "old").map((t) => [t.prompt, t.reply]), [["p", "r"]]);
+});

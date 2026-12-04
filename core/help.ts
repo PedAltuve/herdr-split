@@ -38,6 +38,8 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	from: { value: "<name>", description: "Who sends the note. Must match ^[a-z][a-z0-9_-]{0,31}$." },
 	text: { value: "<text>", description: "The note: one line, at most 2000 characters, no control characters and no `<`." },
 	"source-pane": { value: "<pane>", description: "Pane the conversation is split from." },
+	"source-session": { value: "<id>", description: "Identity of the source conversation (Pi session file, Claude Code session id, agy conversation id); only links opened by it are matched." },
+	"observer-terminal": { value: "<id>", description: "Herdr terminal id of the observer pane when the link was opened; a pane whose terminal changed counts as gone." },
 	pane: { value: "<pane>", description: "Pane that receives the notice." },
 	"notice-file": { value: "<file>", description: "File holding the split notice." },
 	timeout: { value: "<ms>", description: "How long to wait for the agent to be ready.", default: "30000" },
@@ -102,7 +104,7 @@ export const COMMANDS: CommandDoc[] = [
 		name: "watch",
 		synopsis: [],
 		summary: "Watch links (open|forward|send|drain|close|list); used by /split --watch and the source adapters.",
-		options: [{ name: "link" }, { name: "observer" }, { name: "mode" }, { name: "source-pane" }],
+		options: [{ name: "link" }, { name: "observer" }, { name: "mode" }, { name: "source-pane" }, { name: "source-session" }, { name: "observer-terminal" }],
 		internal: true,
 	},
 	{

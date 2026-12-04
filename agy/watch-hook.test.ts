@@ -167,3 +167,32 @@ test("S8/agy: a failing hook still prints {} and exits 0: bad input, unknown eve
 	const nopane = hook(sb, "bogus", "{}", { HERDR_PANE_ID: undefined });
 	assert.deepEqual([nopane.status, nopane.stdout], [0, "{}"]);
 });
+
+// ---- watch follow-ups S5: only the conversation that opened the link forwards to it and drains from it ----
+
+const openFor = (sb: Sb, link: string, session?: string) =>
+	assert.equal(cli(sb, ["watch", "open", "--link", link, "--observer", "w1:p7", "--source-pane", "w1:p1", ...(session ? ["--source-session", session] : [])]).status, 0);
+
+test("S5/agy: another conversation in the same pane neither drains the notes nor forwards turns; the owner still does", () => {
+	const sb = sandbox();
+	openFor(sb, "rev", "convA");
+	note(sb, "rev", "for convA only");
+	const foreignPre = hook(sb, "pre", { invocationNum: 0, lastUserInput: "other work", conversationId: "convB" });
+	assert.deepEqual([foreignPre.status, foreignPre.stdout, foreignPre.stderr], [0, "{}", ""]);
+	const foreignStop = hook(sb, "stop", { lastUserInput: "other work", conversationId: "convB", transcriptPath: transcript(sb, [user(0, "other work"), model(1, "done")]) });
+	assert.deepEqual([foreignStop.status, foreignStop.stdout, foreignStop.stderr], [0, "{}", ""]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	const mine = hook(sb, "pre", { invocationNum: 0, lastUserInput: "my work", conversationId: "convA" });
+	assert.match(JSON.parse(mine.stdout).injectSteps[0].userMessage, /1\. \[obs\] for convA only/);
+	hook(sb, "stop", { lastUserInput: "my work", conversationId: "convA", transcriptPath: transcript(sb, [user(0, "my work"), model(1, "mine done")]) });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["my work", "mine done"]]);
+	const noId = hook(sb, "pre", { invocationNum: 0, lastUserInput: "x" });
+	assert.deepEqual([noId.status, noId.stdout], [0, "{}"]);
+});
+
+test("S5/agy: a link opened without a conversation identity (an old link) matches any conversation of its pane", () => {
+	const sb = sandbox();
+	openFor(sb, "old");
+	hook(sb, "stop", { lastUserInput: "p", conversationId: "convX", transcriptPath: transcript(sb, [user(0, "p"), model(1, "r")]) });
+	assert.deepEqual(turns(sb, "old").map((t) => [t.prompt, t.reply]), [["p", "r"]]);
+});

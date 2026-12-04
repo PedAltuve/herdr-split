@@ -54,16 +54,19 @@ export function lastTurn(branch: unknown[]): { prompt: string; reply: string } {
 	return { prompt, reply };
 }
 
-export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; list?: (pane: string) => { link: string }[]; env?: Record<string, string | undefined> } = {}): void {
+export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; list?: (pane: string, session: string) => { link: string }[]; env?: Record<string, string | undefined> } = {}): void {
 	const run = opts.run ?? runCli;
-	const list = opts.list ?? ((pane: string) => listOpen(pane));
+	const list = opts.list ?? ((pane: string, session: string) => listOpen(pane, session));
 	const env = opts.env ?? process.env;
-	/** The open links whose source is this pane; none outside Herdr or when the store cannot be read. No process is spawned. */
-	const openLinks = async (): Promise<string[]> => {
+	/**
+	 * The open links of this pane opened by this conversation (its session file; a link from before identities matches by pane);
+	 * none outside Herdr or when the store cannot be read. No process is spawned.
+	 */
+	const openLinks = async (file: string | undefined): Promise<string[]> => {
 		const pane = env.HERDR_PANE_ID;
 		if (env.HERDR_ENV !== "1" || !pane) return [];
 		try {
-			return list(pane).map((l) => l.link);
+			return list(pane, file ?? "").map((l) => l.link);
 		} catch {
 			return [];
 		}
@@ -72,7 +75,7 @@ export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; list?: (pa
 	// Turn done: forward the last prompt and the final reply; the observer is never awaited.
 	pi.on("agent_settled", async (event, ctx) => {
 		if (event.aborted) return;
-		const links = await openLinks();
+		const links = await openLinks(ctx.sessionManager.getSessionFile());
 		if (!links.length) return;
 		const { prompt, reply } = lastTurn(ctx.sessionManager.getBranch());
 		const input = JSON.stringify({ source: "pi", prompt, reply });
@@ -84,9 +87,9 @@ export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; list?: (pa
 	});
 
 	// Back channel: notes reach the source with its next prompt, never typed into its pane.
-	pi.on("before_agent_start", async (event) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		if (event.messageType !== "user") return;
-		const links = await openLinks();
+		const links = await openLinks(ctx.sessionManager.getSessionFile());
 		const notes: string[] = [];
 		for (const link of links) {
 			const r = await run(["watch", "drain", "--link", link]);

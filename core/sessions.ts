@@ -5,7 +5,7 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type SourceKind = "pi" | "claude" | "agy";
 
@@ -273,4 +273,17 @@ export function renderTranscript(session: Session, cutId: string): string {
 		if (e.role === "tool" && e.text.trim()) parts.push(`### Tool result\n\n${fence(clip(e.text.trim(), TOOL_RESULT_LIMIT))}`);
 	}
 	return parts.join("\n\n") + "\n";
+}
+
+/**
+ * The identity of a source conversation, as its own hooks report it: the Pi session file, the Claude Code `session_id`
+ * or the agy `conversationId`. `id` is the id the caller was given (`--session-id`); else it is derived from the file.
+ */
+export function conversationId(kind: SourceKind, file: string, id?: string): string | undefined {
+	if (kind === "pi") return file;
+	if (id) return id;
+	if (kind === "claude") return basename(file, ".jsonl") || undefined;
+	const parts = file.split(/[\\/]/);
+	const at = parts.length - 4;
+	return at >= 0 && parts.slice(at + 1).join("/") === ".system_generated/logs/transcript.jsonl" ? parts[at] : undefined;
 }

@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
 import { addNote, announce, closeLink, drain, forward, listOpen, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
-import { agyUserText, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
+import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
 import {
 	listAgents,
@@ -115,6 +115,8 @@ export const OPTIONS = {
 	branched: { type: "string" },
 	"source-agent": { type: "string" },
 	"source-pane": { type: "string" },
+	"source-session": { type: "string" },
+	"observer-terminal": { type: "string" },
 	ratio: { type: "string", default: "0.5" },
 	"no-focus": { type: "boolean", default: false },
 	pane: { type: "string" },
@@ -208,13 +210,14 @@ async function launch(values: Values): Promise<void> {
 	let source = resolved ? undefined : await sourceAgent(values, src, kind);
 	const agent = resolved ?? sourceAgentFor(source!, kind, configFile());
 	const plan = prepareTarget({ agent, session, cutId, branched: values.branched, outDir: outDir() });
-	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command: plan.command, ratio: ratio(values), focus: !values["no-focus"], name });
+	let terminal: string | undefined;
+	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command: plan.command, ratio: ratio(values), focus: !values["no-focus"], name, onTerminal: (t) => (terminal = t) });
 	source ??= await sourceAgent(values, src, kind);
 	let watch: { link: string; mode: Mode } | undefined;
 	let watchError: string | undefined;
 	if (mode) {
 		try {
-			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode });
+			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode, sourceSession: conversationId(kind, values.session!, values["session-id"]), observerTerminal: terminal });
 			watch = { link: opened.link, mode: opened.mode };
 		} catch (error) {
 			// The pane is already open: the split goes on, without a link, and says so.
@@ -233,9 +236,9 @@ interface WatchCommand {
 }
 
 /** `/split send|unwatch [<name>]` from Claude Code or agy: the named link, or the only open one (neither can show a picker). */
-async function transcriptWatchCommand({ command, words }: WatchCommand, values: Values): Promise<number> {
+async function transcriptWatchCommand({ command, words }: WatchCommand, values: Values, conversation: string | undefined): Promise<number> {
 	if (words.length > 1) throw new UsageError(`/split ${command} takes at most one name`);
-	const links = listOpen(sourcePane(values["source-pane"])).filter((l) => words[0] === undefined || l.name === words[0] || l.link === words[0]);
+	const links = listOpen(sourcePane(values["source-pane"]), conversation ?? "").filter((l) => words[0] === undefined || l.name === words[0] || l.link === words[0]);
 	const label = (l: { link: string; name?: string }) => l.name ?? l.link;
 	if (links.length === 0) throw new Error(words[0] === undefined ? "No watch link is open for this conversation. Start one with /split <agent> --watch." : `No open watch link named "${words[0]}" for this conversation.`);
 	if (links.length > 1) throw new Error(`Several watch links are open: ${links.map(label).join(", ")}. Run /split ${command} <name> with one of these names.`);
@@ -286,7 +289,7 @@ async function split(values: Values): Promise<number> {
 	if (values["args-from-transcript"]) {
 		if (!file) throw new UsageError("--session or --session-id is required");
 		const typed = argsFromTranscript(values, kind, file);
-		if ("command" in typed) return await transcriptWatchCommand(typed, values);
+		if ("command" in typed) return await transcriptWatchCommand(typed, values, conversationId(kind, file, sessionId));
 		values = typed;
 		chosen = target(values);
 		prompt = normalizePrompt(values.prompt);
@@ -322,12 +325,13 @@ async function split(values: Values): Promise<number> {
 		...(mode ? ["--watch", mode] : []),
 	];
 	const command = args.map(shellQuote).join(" ");
-	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command, ratio: ratio(values), focus: !values["no-focus"], name });
+	let terminal: string | undefined;
+	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command, ratio: ratio(values), focus: !values["no-focus"], name, onTerminal: (t) => (terminal = t) });
 	let watching = "";
 	if (mode) {
 		// The observer is the new pane; the picker inside it only needs to know it is watching.
 		try {
-			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode });
+			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode, sourceSession: conversationId(kind, file, sessionId), observerTerminal: terminal });
 			const who = name ? ` ${name}` : "";
 			watching = opened.mode === "every-turn"
 				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
@@ -398,7 +402,7 @@ async function watch(values: Values, action: string | undefined): Promise<number
 	const link = () => required(values, "link");
 	switch (action) {
 		case "open": {
-			const opened = openLink({ link: values.link, observer: required(values, "observer"), source: required(values, "source-pane"), mode: values.mode });
+			const opened = openLink({ link: values.link, observer: required(values, "observer"), source: required(values, "source-pane"), mode: values.mode, sourceSession: values["source-session"], observerTerminal: values["observer-terminal"] });
 			console.log(JSON.stringify(opened));
 			return 0;
 		}
@@ -431,7 +435,7 @@ async function watch(values: Values, action: string | undefined): Promise<number
 			closeLink(link());
 			return 0;
 		case "list":
-			console.log(JSON.stringify(listOpen(values["source-pane"])));
+			console.log(JSON.stringify(listOpen(values["source-pane"], values["source-session"])));
 			return 0;
 		default:
 			throw new UsageError(`watch needs one of open|forward|send|drain|close|list${action ? ` (unknown action "${action}")` : ""}`);
@@ -460,9 +464,11 @@ async function watchHook(source: string | undefined, event: string | undefined):
 			throw new Error(`cannot read the hook input: ${(e as Error).message}`);
 		}
 		const session = typeof input.session_id === "string" ? input.session_id : "";
+		// Only the links this conversation opened (or old links without an identity): another conversation in the pane is not theirs.
+		const mine = listOpen(pane, session);
 		const problems: string[] = [];
 		let out = "";
-		for (const { link } of links) {
+		for (const { link } of mine) {
 			try {
 				if (event === "prompt") {
 					try {
@@ -516,18 +522,21 @@ async function agyHook(event: string | undefined): Promise<number> {
 		const pane = process.env.HERDR_PANE_ID;
 		const links = pane ? listOpen(pane) : [];
 		if (!links.length) return finish(out);
-		let input: { invocationNum?: unknown; lastUserInput?: unknown; transcriptPath?: unknown };
+		let input: { invocationNum?: unknown; lastUserInput?: unknown; transcriptPath?: unknown; conversationId?: unknown };
 		try {
 			input = JSON.parse(await readStdin());
 			if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("expected a JSON object");
 		} catch (e) {
 			throw new Error(`cannot read the hook input: ${(e as Error).message}`);
 		}
+		// Only the links this conversation opened (or old links without an identity): another conversation in the pane is not theirs.
+		const mine = listOpen(pane!, typeof input.conversationId === "string" ? input.conversationId : "");
+		if (!mine.length) return finish(out);
 		if (event === "pre") {
 			if (input.invocationNum !== 0 || isSplitInvocation(agyPrompt(input))) return finish(out);
 			const problems: string[] = [];
 			let notes = "";
-			for (const { link } of links) {
+			for (const { link } of mine) {
 				try {
 					notes += drain(link);
 				} catch (e) {
@@ -549,7 +558,7 @@ async function agyHook(event: string | undefined): Promise<number> {
 		} catch (e) {
 			problems.push(`cannot read the transcript: ${(e as Error).message}`);
 		}
-		for (const { link } of links) {
+		for (const { link } of mine) {
 			try {
 				const done = forward(link, { source: "agy", prompt, reply });
 				if (done?.announce) spawnAnnounce(link);
