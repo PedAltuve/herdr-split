@@ -123,6 +123,22 @@ export function clearStaleGuard(guard: string, beforeRemove?: () => void): void 
 }
 
 /**
+ * Create `file` exclusively with `content`. When the write fails (ENOSPC, for example) the descriptor is closed and the
+ * empty file removed, so no contender waits for it to turn stale. EEXIST from the create passes through unchanged.
+ */
+function createExclusive(file: string, content: string): void {
+	const fd = openSync(file, "wx", 0o600);
+	try {
+		writeFileSync(fd, content);
+	} catch (e) {
+		rmSync(file, { force: true });
+		throw e;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
  * Run `fn` while holding `<lock>.reclaim`, the guard that serialises everything that removes a lock file (stale
  * recovery and release). Whoever holds it is the only one who can delete or replace the lock, so a check of the lock
  * and the removal that follows it cannot be separated by another process. A guard older than a few seconds is a crashed
@@ -134,9 +150,7 @@ function withGuard(lock: string, fn: () => void, force: boolean): void {
 	const mine = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
-			const fd = openSync(guard, "wx", 0o600);
-			writeFileSync(fd, mine);
-			closeSync(fd);
+			createExclusive(guard, mine);
 			break;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
@@ -205,9 +219,7 @@ function acquire(lock: string, waitMs: number): string | undefined {
 	const token = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
-			const fd = openSync(lock, "wx", 0o600);
-			writeFileSync(fd, token);
-			closeSync(fd);
+			createExclusive(lock, token);
 			return token;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
