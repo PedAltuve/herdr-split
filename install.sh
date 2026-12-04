@@ -62,13 +62,20 @@ hook_bin_path() {
 	printf '%s\n' "$bin"
 }
 
+# Without node to parse it: whether file $1 holds one of our hook commands (pattern $2, a text match). Without grep, assume it does.
+has_our_hooks() {
+	[ -e "$1" ] || return 1
+	command -v grep >/dev/null 2>&1 || return 0
+	grep -Eq "$2" "$1"
+}
+
 # Claude Code hooks (watch links): merge only our two entries into ~/.claude/settings.json.
 claude_hooks() {
 	settings="$HOME/.claude/settings.json"
 	if ! command -v node >/dev/null 2>&1; then
 		if [ "$mode" = install ]; then
 			echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
-		elif [ -e "$settings" ]; then
+		elif has_our_hooks "$settings" "herdr-split' watch-hook claude (prompt|stop)\""; then
 			echo "warning: node not found on PATH; Claude Code watch hooks left in place in $settings" >&2
 		fi
 		return 0
@@ -161,7 +168,7 @@ agy_hooks() {
 	if ! command -v node >/dev/null 2>&1; then
 		if [ "$mode" = install ]; then
 			echo "warning: node not found on PATH; agy watch hooks not installed" >&2
-		elif [ -e "$hooks_file" ]; then
+		elif has_our_hooks "$hooks_file" "herdr-split' watch-hook agy (pre|stop)\""; then
 			echo "warning: node not found on PATH; agy watch hooks left in place in $hooks_file" >&2
 		fi
 		return 0

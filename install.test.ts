@@ -31,7 +31,7 @@ function runWithPath(path: string, ...args: string[]) {
 function isolatedPath(opts: { node: boolean }): string {
 	const tools = mkdtempSync(join(tmpdir(), "herdr-split-tools-"));
 	cleanup.push(tools);
-	for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "cmp", "printf", "rm", "rmdir", ...(opts.node ? ["node"] : [])]) {
+	for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "cmp", "printf", "rm", "rmdir", "grep", ...(opts.node ? ["node"] : [])]) {
 		const found = [dirname(process.execPath), "/usr/bin", "/bin"].map((d) => join(d, t)).find((f) => existsSync(f));
 		if (found) symlinkSync(found, join(tools, t));
 	}
@@ -387,6 +387,19 @@ test("S18: uninstall without node leaves the Claude and agy hooks in place and s
 	assert.equal(readFileSync(settings(), "utf8"), beforeSettings);
 	assert.equal(readFileSync(hooksFile(), "utf8"), beforeHooks);
 	assert.equal(lstatSync(bin(), { throwIfNoEntry: false }), undefined);
+});
+
+test("#24 S5: uninstall without node does not warn for settings and hooks files that never held our hooks", () => {
+	withGemini();
+	mkdirSync(join(home, ".claude"), { recursive: true });
+	const own = { hooks: { Stop: [{ hooks: [{ type: "command", command: "my-stop.sh" }] }] } };
+	const agy = { herdr: { Stop: [{ command: "herdr agy stop", timeout: 5 }] } };
+	writeFileSync(settings(), JSON.stringify(own, null, 2) + "\n");
+	writeFileSync(hooksFile(), JSON.stringify(agy, null, 2) + "\n");
+	const r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, ""]);
+	assert.equal(readFileSync(settings(), "utf8"), JSON.stringify(own, null, 2) + "\n");
+	assert.equal(readFileSync(hooksFile(), "utf8"), JSON.stringify(agy, null, 2) + "\n");
 });
 
 test("S18 preserve/uninstall without node and without hook files prints no warning", () => {
