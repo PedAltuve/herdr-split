@@ -211,7 +211,9 @@ test("S9: no ~/.claude means no settings.json; without node the hooks are skippe
 test("S19: the isolated PATH has no node, whatever the host keeps in /usr/bin", () => {
 	const path = isolatedPath({ node: false });
 	const r = spawnSync("/bin/sh", ["-c", "command -v node"], { env: { PATH: path }, encoding: "utf8" });
-	assert.equal(r.status, 1);
+	// Not found: bash exits 1, dash (Ubuntu's /bin/sh) exits 127; either way nothing is printed.
+	assert.notEqual(r.status, 0);
+	assert.equal(r.stdout, "");
 	assert.equal(existsSync(join(path, "node")), false);
 	assert.equal(existsSync(join(isolatedPath({ node: true }), "node")), true);
 });
