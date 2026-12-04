@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1387,4 +1387,22 @@ test("S11: concurrent watched launches with the same --name all get a link, the 
 	assert.equal(links.filter((l) => l === "rev").length, 1);
 	for (const l of links) assert.match(l, /^rev(-[0-9a-f]{4})?$/);
 	assert.equal(watchList(sb).length, 8);
+});
+
+test("S14: /split unwatch from Claude and a cancelled pick delete the link's turns and pending notes", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	const dir = join(sb.dir, "state", "herdr-split", "watch", "rev");
+	assert.equal(spawnSync(BIN, ["note", "--link", "rev", "--from", "critic", "--text", "pending"], { env: sb.env, encoding: "utf8" }).status, 0);
+	assert.equal(existsSync(join(dir, "turns.jsonl")), true);
+	const res = fromTranscript(sb, [slashEntry("s1", null, "unwatch rev")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(existsSync(join(dir, "turns.jsonl")), false);
+	assert.deepEqual(readdirSync(join(dir, "notes")), []);
+	rmSync(join(sb.dir, "state"), { recursive: true });
+	const sb2 = sandbox();
+	const { res: pick } = pickIn(sb2, { fzf: "exit 130" });
+	assert.equal(pick.status, 130);
+	assert.equal(spawnSync(BIN, ["watch", "forward", "--link", "rev"], { env: sb2.env, input: "{}", encoding: "utf8" }).status, 0);
+	assert.equal(existsSync(join(sb2.dir, "state", "herdr-split", "watch", "rev", "turns.jsonl")), false);
 });

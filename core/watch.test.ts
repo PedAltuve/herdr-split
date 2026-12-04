@@ -434,12 +434,11 @@ test("S5: an observer pane whose terminal changed counts as gone: the link close
 	const sb = sandbox();
 	assert.equal(sb.run(["watch", "open", "--link", "t", "--observer", "w1:p7", "--source-pane", "w1:p1", "--observer-terminal", "t1"]).status, 0);
 	sb.turn("t", 1);
-	const before = readFileSync(join(sb.root, "t", "turns.jsonl"), "utf8");
 	const r = sb.run(["watch", "send", "--link", "t"], { env: { FAKE_TERMINAL: "t2" } });
 	assert.deepEqual([r.status, r.stdout, r.stderr], [1, "", "herdr-split: the observer pane of link t no longer exists; link closed\n"]);
 	const l = JSON.parse(readFileSync(join(sb.root, "t", "link.json"), "utf8"));
 	assert.deepEqual([l.closed, l.announced, l.seq], [true, 0, 1]);
-	assert.equal(readFileSync(join(sb.root, "t", "turns.jsonl"), "utf8"), before);
+	assert.equal(existsSync(join(sb.root, "t", "turns.jsonl")), false);
 	assert.equal(sb.prompts().length, 0);
 	assert.deepEqual(listRows(sb), []);
 });
@@ -551,4 +550,74 @@ test("S11: openLink with suffixIfTaken reserves the preferred id atomically and 
 		if (before === undefined) delete process.env.XDG_STATE_HOME;
 		else process.env.XDG_STATE_HOME = before;
 	}
+});
+
+/** A link with a finished turn, a remembered prompt (Claude prompt hook) and a pending note; returns what is on disk for it. */
+function linkWithData(sb: ReturnType<typeof sandbox>, link: string) {
+	sb.open(link);
+	assert.equal(sb.turn(link, 1).status, 0);
+	const hook = sb.run(["watch-hook", "claude", "prompt"], { input: JSON.stringify({ session_id: "sess1", prompt: "remember me" }), env: { HERDR_PANE_ID: "w1:p1" } });
+	assert.equal(hook.status, 0, hook.stderr);
+	assert.equal(sb.run(["note", "--link", link, "--from", "critic", "--text", "pending"]).status, 0);
+	const dir = join(sb.root, link);
+	assert.deepEqual([existsSync(join(dir, "turns.jsonl")), existsSync(join(dir, "prompt-sess1.txt")), readdirSync(join(dir, "notes")).length], [true, true, 1]);
+	return dir;
+}
+
+function assertErased(dir: string) {
+	assert.equal(existsSync(join(dir, "turns.jsonl")), false);
+	assert.equal(existsSync(join(dir, "prompt-sess1.txt")), false);
+	assert.deepEqual(readdirSync(join(dir, "notes")), []);
+	assert.equal(JSON.parse(readFileSync(join(dir, "link.json"), "utf8")).closed, true);
+}
+
+test("S14: watch close deletes the turns, remembered prompts and pending notes at once; the closed link answers as before", () => {
+	const sb = sandbox();
+	const dir = linkWithData(sb, "gone1");
+	const r = sb.run(["watch", "close", "--link", "gone1"]);
+	assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+	assertErased(dir);
+	assert.deepEqual(JSON.parse(sb.run(["watch", "list"]).stdout), []);
+	assert.equal(sb.run(["watch", "drain", "--link", "gone1"]).stdout, "");
+	const note = sb.run(["note", "--link", "gone1", "--from", "critic", "--text", "late"]);
+	assert.deepEqual([note.status, note.stderr], [2, "herdr-split: link gone1 is closed\n"]);
+	const send = sb.run(["watch", "send", "--link", "gone1"]);
+	assert.deepEqual([send.status, send.stdout, send.stderr], [1, "", "herdr-split: link gone1 is closed\n"]);
+	assert.equal(sb.turn("gone1", 2).status, 0);
+	assert.equal(existsSync(join(dir, "turns.jsonl")), false);
+});
+
+test("S14: an observer that is gone (pane_not_found, or a reused pane id) deletes the link's data too", () => {
+	const sb = sandbox();
+	const dir = linkWithData(sb, "gone2");
+	const r = sb.run(["watch", "send", "--link", "gone2"], { env: { FAKE_GONE: "1" } });
+	assert.deepEqual([r.status, r.stderr], [1, "herdr-split: the observer pane of link gone2 no longer exists; link closed\n"]);
+	assertErased(dir);
+	const reused = sb.run(["watch", "open", "--link", "gone3", "--observer", "w1:p8", "--source-pane", "w1:p1", "--observer-terminal", "term_old"]);
+	assert.equal(reused.status, 0, reused.stderr);
+	assert.equal(sb.turn("gone3", 1).status, 0);
+	assert.equal(sb.run(["watch", "send", "--link", "gone3"], { env: { FAKE_TERMINAL: "term_new" } }).status, 1);
+	assert.equal(existsSync(join(sb.root, "gone3", "turns.jsonl")), false);
+});
+
+test("S14 preserve: a link that stays open keeps its turns, prompts and notes", () => {
+	const sb = sandbox();
+	const dir = linkWithData(sb, "keep1");
+	assert.equal(sb.run(["watch", "send", "--link", "keep1"]).status, 0);
+	assert.deepEqual([existsSync(join(dir, "turns.jsonl")), existsSync(join(dir, "prompt-sess1.txt")), readdirSync(join(dir, "notes")).length], [true, true, 1]);
+});
+
+test("S15: notes reject Unicode format characters (bidi, isolates, zero-width, BOM) with exit 2, leaving the inbox unchanged", () => {
+	const sb = sandbox();
+	sb.open("fmt");
+	for (const ch of ["\u202e", "\u202a", "\u2066", "\u2069", "\u200b", "\u200d", "\u200e", "\u200f", "\ufeff", "\u00ad", "\u2060"]) {
+		const r = sb.run(["note", "--link", "fmt", "--from", "critic", `--text=ok${ch}ok`]);
+		assert.equal(r.status, 2, JSON.stringify(ch));
+		assert.equal(r.stdout, "");
+		assert.equal(r.stderr, "herdr-split: The note contains Unicode format characters (bidirectional or zero-width, category Cf)\n", JSON.stringify(ch));
+	}
+	assert.deepEqual(readdirSync(join(sb.root, "fmt", "notes")), []);
+	// Ordinary non-ASCII text, emoji and combining marks stay valid.
+	assert.equal(sb.run(["note", "--link", "fmt", "--from", "critic", "--text", "revisá la función: añadir ✓ é 日本語"]).status, 0);
+	assert.equal(readdirSync(join(sb.root, "fmt", "notes")).length, 1);
 });

@@ -4,6 +4,7 @@
  * State lives under `$XDG_STATE_HOME|~/.local/state` + `/herdr-split/watch/<link>/` (dirs 0700, files 0600):
  *   link.json    the link record
  *   turns.jsonl  one `{seq, at, source, prompt, reply}` per finished source turn (data for the observer)
+ *   (closing a link deletes turns.jsonl, prompt-*.txt and the notes at once; only the closed link.json stays until retention)
  *   notes/       one file per pending observer note (so a note is never rewritten or lost)
  *   lock          exclusive-create lock holding its owner's `pid:random` token; every read-modify-write of the link holds it, and it is never held across herdr calls.
  *                 Stale recovery and release both go through `lock.reclaim` (a guard), so with any number of contenders only one process
@@ -54,6 +55,8 @@ export interface Link {
 const LINK_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const FROM_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+/** Unicode format characters (category Cf): bidi overrides and isolates, zero-width characters, BOM. They can hide or reorder text in a note. */
+const FORMAT = /\p{Cf}/u;
 
 export function stateRoot(): string {
 	return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "herdr-split", "watch");
@@ -412,9 +415,7 @@ function announceOnce(link: string, dir: string, run: Run): Announced {
 		message: `${what} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`,
 	});
 	const markGone = (): Announced => {
-		update(link, (u) => {
-			u.closed = true;
-		});
+		closeLink(link);
 		return { status: "observer-gone" };
 	};
 	const got = run(["pane", "get", l.observer]);
@@ -444,6 +445,7 @@ export function addNote(link: string, from: string, text: string): void {
 	if (!text.trim()) throw new UsageError("--text is required");
 	if (CONTROL.test(text)) throw new UsageError("The note contains control characters or a newline");
 	if (text.includes("<")) throw new UsageError('The note contains "<"');
+	if (FORMAT.test(text)) throw new UsageError("The note contains Unicode format characters (bidirectional or zero-width, category Cf)");
 	if (text.length > MAX_NOTE) throw new UsageError(`The note is ${text.length} characters long; the limit is ${MAX_NOTE}`);
 	const dir = linkDir(link);
 	withLock(dir, () => {
@@ -508,8 +510,13 @@ export function recallPrompt(link: string, session: string): string {
 	}
 }
 
+/** Close the link and delete what it holds at once: its turns, remembered prompts and pending notes. The record stays, marked closed (list, send, note and drain answer as for a closed link) until retention prunes it. */
 export function closeLink(link: string): void {
-	update(link, (l) => {
+	update(link, (l, dir) => {
 		l.closed = true;
+		rmSync(join(dir, "turns.jsonl"), { force: true });
+		rmSync(join(dir, "notes"), { recursive: true, force: true });
+		mkdirSync(join(dir, "notes"), { mode: 0o700 });
+		for (const name of readdirSync(dir)) if (/^prompt-.*\.txt(\..*\.tmp)?$/.test(name)) rmSync(join(dir, name), { force: true });
 	});
 }
