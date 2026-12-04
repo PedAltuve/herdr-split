@@ -27,6 +27,8 @@ const out = {
   "agent get": { result: { agent: { agent_status: "idle", ...(process.env.FAKE_AGENT ? { agent: process.env.FAKE_AGENT } : {}) } } },
 }[k] || {};
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
+// FAKE_RUN_PANE_RUN: run the typed command to its end before answering, as a pane that is quicker than the caller.
+if (process.env.FAKE_RUN_PANE_RUN && k === "pane run") require("child_process").spawnSync("sh", ["-c", a[3]], { stdio: "inherit", env: { ...process.env, HERDR_PANE_ID: a[2] } });
 process.stdout.write(JSON.stringify(out));
 `,
 	);
@@ -1405,4 +1407,51 @@ test("S14: /split unwatch from Claude and a cancelled pick delete the link's tur
 	assert.equal(pick.status, 130);
 	assert.equal(spawnSync(BIN, ["watch", "forward", "--link", "rev"], { env: sb2.env, input: "{}", encoding: "utf8" }).status, 0);
 	assert.equal(existsSync(join(sb2.dir, "state", "herdr-split", "watch", "rev", "turns.jsonl")), false);
+});
+
+/** Session files for a Claude split of one prompt, plus a bin dir with an fzf that answers `fzf` and a codex that exits 0. */
+function splitWatchEnv(sb: ReturnType<typeof sandbox>, fzf: string) {
+	const claude = join(sb.dir, "claude");
+	mkdirSync(join(claude, "projects", "-repo"), { recursive: true });
+	writeFileSync(join(claude, "projects", "-repo", "sid.jsonl"), jsonl([{ type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: sb.dir, message: { role: "user", content: "hi" } }, { type: "assistant", uuid: "a", parentUuid: "u", sessionId: "sid", message: { role: "assistant", content: "yo" } }]));
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir, { recursive: true });
+	writeFileSync(join(bindir, "fzf"), `#!/bin/sh\ncat >/dev/null\n${fzf}\n`, { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	return { ...sb.env, CLAUDE_CONFIG_DIR: claude, PATH: `${bindir}:${process.env.PATH}` };
+}
+const linkRecord = (sb: ReturnType<typeof sandbox>, link: string) => JSON.parse(readFileSync(join(sb.dir, "state", "herdr-split", "watch", link, "link.json"), "utf8"));
+
+test("S23: split reserves the link before the pane and passes its id to pick; the record names the observer", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
+	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--watch' 'on-demand' '--link' 'rev'$/);
+	const l = linkRecord(sb, "rev");
+	assert.deepEqual([l.observer, l.observerTerminal, l.source, l.mode, l.closed], ["w1:p7", "term_7", "w1:p1", "on-demand", false]);
+	assert.deepEqual(watchList(sb).map((x: { link: string }) => x.link), ["rev"]);
+});
+
+test("S23: a pick that is cancelled before split has bound the link still closes it (the id comes on its command line)", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "exit 130");
+	// The stub runs the pick to its end inside `pane run`, so the pick ends before split goes on.
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	const l = linkRecord(sb, "rev");
+	assert.deepEqual([l.closed, l.observer], [true, "w1:p7"]);
+	assert.deepEqual(watchList(sb), []);
+	assert.equal(existsSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "turns.jsonl")), false);
+});
+
+test("S23: a pick that starts its agent after split bound the link says it is watching; the link stays open", async () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(linkRecord(sb, "rev").closed, false);
+	const run = await until(() => runs(sb).find((c) => c[3]!.startsWith("[herdr-split]")));
+	assert.match(run[3]!, /You are watching the source conversation/);
 });

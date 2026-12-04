@@ -109,7 +109,7 @@ export const COMMANDS: CommandDoc[] = [
 		summary: "Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.",
 		options: [{ name: "link", required: true }, { name: "from", required: true }, { name: "text", required: true }],
 	},
-	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "agent" }, { name: "source-kind" }, { name: "session" }, { name: "source-pane" }, { name: "source-agent" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }, { name: "watch" }], internal: true },
+	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "agent" }, { name: "source-kind" }, { name: "session" }, { name: "source-pane" }, { name: "source-agent" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }, { name: "watch" }, { name: "link" }], internal: true },
 	{
 		name: "watch",
 		synopsis: [],

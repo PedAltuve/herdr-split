@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { acceptedOptions, helpJson, helpText, slashUsage, usageLine } from "./help.ts";
-import { addNote, announce, closeLink, drain, forward, listOpen, NOTES_HEADER, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
+import { addNote, announce, bindObserver, closeLink, dropPending, drain, forward, linkIsOpen, listOpen, NOTES_HEADER, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
 import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type PathEntry, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
 import {
@@ -305,6 +305,19 @@ async function split(values: Values): Promise<number> {
 		promptFile = join(outDir(), `${Date.now()}-${process.pid}-prompt.txt`);
 		writeFileSync(promptFile, prompt, { flag: "wx", mode: 0o600 });
 	}
+	// The link is reserved before the pane exists, and its id goes to pick on its command line: a pick that ends first
+	// (cancelled, or the agent fails to start) still finds the link and closes it. The observer is bound once the pane is open.
+	let reserved: { link: string; mode: Mode } | undefined;
+	let watching = "";
+	if (mode) {
+		try {
+			const opened = openLink({ link: name, suffixIfTaken: true, name, observer: "", pending: true, source: src, mode, sourceSession: conversationId(kind, file, sessionId) });
+			reserved = { link: opened.link, mode: opened.mode };
+		} catch (error) {
+			console.error(`herdr-split: could not open the watch link: ${(error as Error).message}`);
+			watching = ` The watch link could not be opened: ${(error as Error).message}`;
+		}
+	}
 	const args = [
 		process.execPath, CLI, "pick",
 		"--agent", agent.name,
@@ -315,21 +328,26 @@ async function split(values: Values): Promise<number> {
 		"--source-pane", src,
 		"--source-agent", source,
 		...(promptFile ? ["--prompt-file", promptFile] : []),
-		...(mode ? ["--watch", mode] : []),
+		...(reserved ? ["--watch", reserved.mode, "--link", reserved.link] : []),
 	];
 	const command = args.map(shellQuote).join(" ");
 	let terminal: string | undefined;
-	const pane = await openSplitPane(herdr, { sourcePane: src, cwd, command, ratio: ratio(values), focus: !values["no-focus"], name, onTerminal: (t) => (terminal = t) });
-	let watching = "";
-	if (mode) {
-		// The observer is the new pane; the picker inside it only needs to know it is watching.
+	let pane: string;
+	try {
+		pane = await openSplitPane(herdr, { sourcePane: src, cwd, command, ratio: ratio(values), focus: !values["no-focus"], name, onTerminal: (t) => (terminal = t) });
+	} catch (error) {
+		if (reserved) dropPending(reserved.link);
+		throw error;
+	}
+	if (reserved) {
 		try {
-			const opened = openLink({ link: name, suffixIfTaken: true, name, observer: pane, source: src, mode, sourceSession: conversationId(kind, file, sessionId), observerTerminal: terminal });
+			bindObserver(reserved.link, pane, terminal);
 			const who = name ? ` ${name}` : "";
-			watching = opened.mode === "every-turn"
+			watching = reserved.mode === "every-turn"
 				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
 				: ` Watching (on-demand): /split send${who} announces the new turns; /split unwatch${who} stops it.`;
 		} catch (error) {
+			dropPending(reserved.link);
 			console.error(`herdr-split: could not open the watch link: ${(error as Error).message}`);
 			watching = ` The watch link could not be opened: ${(error as Error).message}`;
 		}
@@ -354,8 +372,8 @@ async function pick(values: Values): Promise<number> {
 	const session = readSession(kind, required(values, "session"));
 	// The link `split`/`launch` opened for this pane (its observer), if opening it worked: the notice says "watching" only then,
 	// and the link closes when this pick ends without a running agent (cancelled, or the agent failed to start).
-	// Looked up late (after the user chose): `split` opens the link right after the pane, which may be after this pick started.
-	const ownLink = () => (values.watch === undefined ? undefined : listOpen(src).find((l) => l.observer === self)?.link);
+	// With `--link` (what split passes) it is that link, which exists from before the pane did; an older caller without it is found by its observer pane.
+	const ownLink = () => (values.watch === undefined ? undefined : values.link !== undefined ? (linkIsOpen(values.link) ? values.link : undefined) : listOpen(src).find((l) => l.observer === self)?.link);
 	const closeOwnLink = () => {
 		const link = ownLink();
 		if (!link) return;

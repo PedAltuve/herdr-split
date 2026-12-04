@@ -299,10 +299,10 @@ function prune(days: number, keep: string): void {
 	}
 }
 
-export function openLink(opts: { link?: string; name?: string; observer: string; source: string; mode?: string; sourceSession?: string; observerTerminal?: string; /** `link` is only a preferred id: when it is taken, the link gets `<link>-<4 hex>` instead of failing. */ suffixIfTaken?: boolean }): { link: string; dir: string; mode: Mode } {
+export function openLink(opts: { link?: string; name?: string; observer: string; /** The observer pane does not exist yet: the record is written with an empty observer and `bindObserver` fills it in. Such a link is not listed or announced, but it can be closed by id. */ pending?: boolean; source: string; mode?: string; sourceSession?: string; observerTerminal?: string; /** `link` is only a preferred id: when it is taken, the link gets `<link>-<4 hex>` instead of failing. */ suffixIfTaken?: boolean }): { link: string; dir: string; mode: Mode } {
 	const mode = opts.mode ?? "on-demand";
 	if (mode !== "on-demand" && mode !== "every-turn") throw new UsageError(`--mode must be on-demand or every-turn, got "${mode}"`);
-	if (!opts.observer) throw new UsageError("--observer is required");
+	if (!opts.observer && !opts.pending) throw new UsageError("--observer is required");
 	if (!opts.source) throw new UsageError("--source-pane is required");
 	const days = retentionDays();
 	let link = opts.link === undefined ? `w-${randomBytes(4).toString("hex")}` : checkLinkName(opts.link);
@@ -334,6 +334,33 @@ export function openLink(opts: { link?: string; name?: string; observer: string;
 	return { link, dir, mode };
 }
 
+/** Set the observer of a link opened `pending`. A link closed meanwhile (its pick ended first) stays closed. */
+export function bindObserver(link: string, observer: string, terminal?: string): void {
+	update(link, (l) => {
+		l.observer = observer;
+		if (terminal) l.observerTerminal = terminal;
+	});
+}
+
+/** Remove a link that never got its observer (its pane could not be opened); nothing else is touched. */
+export function dropPending(link: string): void {
+	try {
+		const dir = linkDir(link);
+		if (readLink(dir).observer === "") rmSync(dir, { recursive: true, force: true });
+	} catch {
+		// already gone
+	}
+}
+
+/** Whether the link exists and is not closed (a link still waiting for its observer counts). */
+export function linkIsOpen(link: string): boolean {
+	try {
+		return !readLink(linkDir(link)).closed;
+	} catch {
+		return false;
+	}
+}
+
 /** Whether a link belongs to the caller's conversation: a link without a recorded one matches by pane only. */
 function sameConversation(l: Link, session: string | undefined): boolean {
 	return session === undefined || l.sourceSession === undefined || l.sourceSession === session;
@@ -355,7 +382,7 @@ export function listOpen(source?: string, session?: string): { link: string; nam
 		} catch {
 			continue;
 		}
-		if (l.closed || (source !== undefined && l.source !== source) || !sameConversation(l, session)) continue;
+		if (l.closed || !l.observer || (source !== undefined && l.source !== source) || !sameConversation(l, session)) continue;
 		out.push({ link: name, ...(l.name ? { name: l.name } : {}), observer: l.observer, source: l.source, mode: l.mode, seq: l.seq, announced: l.announced, ...(l.sourceSession ? { sourceSession: l.sourceSession } : {}), ...(l.observerTerminal ? { observerTerminal: l.observerTerminal } : {}) });
 	}
 	return out;
@@ -445,7 +472,7 @@ export function announce(link: string, run: Run = runHerdr): Announced {
 function announceOnce(link: string, dir: string, run: Run): Announced {
 	const l = readLink(dir);
 	if (l.closed) return { status: "closed-link" };
-	if (l.seq <= l.announced) return { status: "nothing" };
+	if (l.seq <= l.announced || !l.observer) return { status: "nothing" };
 	const from = l.announced + 1;
 	const to = l.seq;
 	const gone = (r: { stdout: string; stderr: string }) => `${r.stdout}${r.stderr}`.includes("pane_not_found");
