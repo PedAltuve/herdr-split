@@ -52,6 +52,14 @@ export interface CommandDoc {
 	options: { name: string; required?: boolean }[];
 	/** Runs inside the new pane; not part of the documented interface. */
 	internal?: boolean;
+	/** Options the command reads that are not part of its documented interface (every other option is rejected with exit 2). */
+	hidden?: string[];
+}
+
+/** The options a command accepts: its documented ones, its hidden ones and --help; undefined for an unknown command. */
+export function acceptedOptions(command: string | undefined): Set<string> | undefined {
+	const doc = COMMANDS.find((c) => c.name === command);
+	return doc && new Set([...doc.options.map((o) => o.name), ...(doc.hidden ?? []), "help"]);
 }
 
 const SPLIT_OPTIONS = [{ name: "role" }, { name: "name" }, { name: "prompt" }, { name: "source-agent" }, { name: "ratio" }, { name: "no-focus" }];
@@ -74,6 +82,7 @@ export const COMMANDS: CommandDoc[] = [
 			{ name: "watch" },
 			...SPLIT_OPTIONS,
 		],
+		hidden: ["source-pane"],
 	},
 	{
 		name: "split",
@@ -84,6 +93,7 @@ export const COMMANDS: CommandDoc[] = [
 		],
 		summary: "Split and pick the branch point with fzf in the new pane (Claude Code, agy).",
 		options: [{ name: "agent" }, { name: "source-kind", required: true }, { name: "session" }, { name: "session-id" }, { name: "args-from-transcript" }, ...SPLIT_OPTIONS],
+		hidden: ["source-pane", "watch"],
 	},
 	{ name: "agents", synopsis: ["herdr-split agents"], summary: "List the known agents and the command each one runs.", options: [] },
 	{ name: "roles", synopsis: ["herdr-split roles"], summary: "List the known roles (name, agent, prompt, source), then the ignored role files and why.", options: [] },
@@ -99,7 +109,7 @@ export const COMMANDS: CommandDoc[] = [
 		summary: "Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.",
 		options: [{ name: "link", required: true }, { name: "from", required: true }, { name: "text", required: true }],
 	},
-	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "source-pane" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }], internal: true },
+	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "agent" }, { name: "source-kind" }, { name: "session" }, { name: "source-pane" }, { name: "source-agent" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }, { name: "watch" }], internal: true },
 	{
 		name: "watch",
 		synopsis: [],

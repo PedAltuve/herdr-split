@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
-import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
+import { acceptedOptions, helpJson, helpText, slashUsage, usageLine } from "./help.ts";
 import { addNote, announce, closeLink, drain, forward, listOpen, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
 import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
@@ -591,7 +591,7 @@ function joinPromptValue(argv: string[]): string[] {
 
 export async function main(argv: string[]): Promise<number> {
 	try {
-		const parsed = parseArgs({ args: joinPromptValue(argv), options: OPTIONS, allowPositionals: true, strict: true });
+		const parsed = parseArgs({ args: joinPromptValue(argv), options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
 		const { positionals } = parsed;
 		const values = single(parsed.values);
 		const [command] = positionals;
@@ -599,6 +599,12 @@ export async function main(argv: string[]): Promise<number> {
 		if (values["args-from-transcript"] && command !== "split") throw new UsageError("--args-from-transcript only works with split");
 		if (values["prompt-file"] !== undefined && command !== "pick") throw new UsageError("--prompt-file only works with pick");
 		if (values.json && values.slash) throw new UsageError("--json and --slash cannot be combined");
+		// Every command takes only the options it uses (--help works after any command and wins).
+		const accepted = acceptedOptions(command);
+		if (accepted && !values.help) {
+			const foreign = parsed.tokens.find((t) => t.kind === "option" && !accepted.has(t.name));
+			if (foreign?.kind === "option") throw new UsageError(`${command} does not take --${foreign.name}`);
+		}
 		if (command === "help" || values.help) {
 			const agents = listAgents(configFile());
 			const roles = rolesWithWarnings(agents);
