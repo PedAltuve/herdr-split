@@ -29,6 +29,14 @@ const out = {
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
 // FAKE_RUN_PANE_RUN: run the typed command to its end before answering, as a pane that is quicker than the caller.
 if (process.env.FAKE_RUN_PANE_RUN && k === "pane run") require("child_process").spawnSync("sh", ["-c", a[3]], { stdio: "inherit", env: { ...process.env, HERDR_PANE_ID: a[2] } });
+// FAKE_PANE_RUN_UNTIL=<file>: start the typed command in the background and answer once it has created <file>, as a pane whose command is mid-way when the caller goes on.
+if (process.env.FAKE_PANE_RUN_UNTIL && k === "pane run") {
+  require("child_process").spawn("sh", ["-c", a[3]], { detached: true, stdio: "ignore", env: { ...process.env, HERDR_PANE_ID: a[2] } }).unref();
+  const end = Date.now() + 10000;
+  while (!fs.existsSync(process.env.FAKE_PANE_RUN_UNTIL) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
+// FAKE_BLOCK_BIND=<link dir>: on pane split, put a directory where the caller's next link record write goes, so that write fails.
+if (process.env.FAKE_BLOCK_BIND && k === "pane split") fs.mkdirSync(require("path").join(process.env.FAKE_BLOCK_BIND, "link.json." + process.ppid + ".tmp"));
 process.stdout.write(JSON.stringify(out));
 `,
 	);
@@ -1440,6 +1448,8 @@ test("S23: a pick that is cancelled before split has bound the link still closes
 	// The stub runs the pick to its end inside `pane run`, so the pick ends before split goes on.
 	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
+	// #24 S6: split never says "Watching" for the link the pick already closed
+	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose. The watch link was closed before it was bound (the pick ended first).\n");
 	const l = linkRecord(sb, "rev");
 	assert.deepEqual([l.closed, l.observer], [true, "w1:p7"]);
 	assert.deepEqual(watchList(sb), []);
@@ -1448,10 +1458,49 @@ test("S23: a pick that is cancelled before split has bound the link still closes
 
 test("S23: a pick that starts its agent after split bound the link says it is watching; the link stays open", async () => {
 	const sb = sandbox();
-	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
-	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	// #24 S1: the picker is mid-way (inside fzf, link still unbound) when split goes on, and chooses only once split has bound the observer.
+	const atFzf = join(sb.dir, "at-fzf");
+	const record = join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json");
+	const env = splitWatchEnv(
+		sb,
+		`node -e 'const fs = require("fs"); const observer = () => JSON.parse(fs.readFileSync(${JSON.stringify(record)}, "utf8")).observer; fs.writeFileSync(${JSON.stringify(atFzf)}, JSON.stringify(observer())); const end = Date.now() + 10000; while (!observer() && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);'
+printf '1\\t1. hi\\n'`,
+	);
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_PANE_RUN_UNTIL: atFzf }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
-	assert.equal(linkRecord(sb, "rev").closed, false);
+	assert.match(res.stdout, / Watching \(on-demand\): /);
+	// the picker reached fzf before the observer was bound
+	assert.equal(JSON.parse(readFileSync(atFzf, "utf8")), "");
 	const run = await until(() => runs(sb).find((c) => c[3]!.startsWith("[herdr-split]")));
+	assert.equal(run[2], "w1:p7");
 	assert.match(run[3]!, /You are watching the source conversation/);
+	const l = linkRecord(sb, "rev");
+	assert.deepEqual([l.closed, l.observer], [false, "w1:p7"]);
+});
+
+// ---- issue #24 S2: the reserved link is removed when the pane cannot be opened or the observer cannot be bound ----
+
+const splitArgs = ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"];
+const watchRoot = (sb: ReturnType<typeof sandbox>) => join(sb.dir, "state", "herdr-split", "watch");
+
+test("#24 S2: a pane that cannot be opened leaves no reserved link directory", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, splitArgs, { env: { ...env, FAKE_FAIL: "pane split" }, encoding: "utf8" });
+	assert.notEqual(res.status, 0);
+	assert.equal(res.stdout, "");
+	assert.match(res.stderr, /boom pane split/);
+	assert.deepEqual(readdirSync(watchRoot(sb)), []);
+	assert.deepEqual(watchList(sb), []);
+});
+
+test("#24 S2: an observer that cannot be bound removes the reserved link; split says the link could not be opened", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, splitArgs, { env: { ...env, FAKE_BLOCK_BIND: join(watchRoot(sb), "rev") }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.match(res.stderr, /^herdr-split: could not open the watch link: .+\n$/);
+	assert.match(res.stdout, /^herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose\. The watch link could not be opened: .+\n$/);
+	assert.deepEqual(readdirSync(watchRoot(sb)), []);
+	assert.deepEqual(watchList(sb), []);
 });

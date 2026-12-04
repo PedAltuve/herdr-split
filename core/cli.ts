@@ -341,9 +341,10 @@ async function split(values: Values): Promise<number> {
 	}
 	if (reserved) {
 		try {
-			bindObserver(reserved.link, pane, terminal);
 			const who = name ? ` ${name}` : "";
-			watching = reserved.mode === "every-turn"
+			// The pick may already have ended (cancelled) and closed the link: never announce a closed link as watching.
+			if (!bindObserver(reserved.link, pane, terminal)) watching = " The watch link was closed before it was bound (the pick ended first).";
+			else watching = reserved.mode === "every-turn"
 				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
 				: ` Watching (on-demand): /split send${who} announces the new turns; /split unwatch${who} stops it.`;
 		} catch (error) {

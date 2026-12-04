@@ -352,11 +352,12 @@ export function openLink(opts: { link?: string; name?: string; observer: string;
 	return { link, dir, mode };
 }
 
-/** Set the observer of a link opened `pending`. A link closed meanwhile (its pick ended first) stays closed. */
-export function bindObserver(link: string, observer: string, terminal?: string): void {
-	update(link, (l) => {
+/** Set the observer of a link opened `pending`. A link closed meanwhile (its pick ended first) stays closed; returns whether the link is open. */
+export function bindObserver(link: string, observer: string, terminal?: string): boolean {
+	return update(link, (l) => {
 		l.observer = observer;
 		if (terminal) l.observerTerminal = terminal;
+		return !l.closed;
 	});
 }
 

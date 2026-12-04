@@ -725,3 +725,32 @@ test("#24 S3: when the token write of the guard (or the lock) fails, the descrip
 		else process.env.XDG_STATE_HOME = before;
 	}
 });
+
+// ---- issue #24 S2: a link still waiting for its observer is never listed, forwarded by a hook, or announced ----
+
+test("#24 S2: an unbound pending link stays out of list, forward and announce", () => {
+	const sb = sandbox();
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	try {
+		openLink({ link: "pend", observer: "", pending: true, source: "w1:p1", mode: "every-turn" });
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+	const list = sb.run(["watch", "list", "--source-pane", "w1:p1"]);
+	assert.equal(list.status, 0, list.stderr);
+	assert.doesNotMatch(list.stdout, /pend/);
+	// a source hook forwards only to the links listed for its pane
+	const transcript = join(sb.dir, "t.jsonl");
+	writeFileSync(transcript, JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nq\n</USER_REQUEST>" }) + "\n" + JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "r" }) + "\n");
+	const hook = sb.run(["watch-hook", "agy", "stop"], { input: JSON.stringify({ transcriptPath: transcript }), env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
+	assert.deepEqual([hook.status, hook.stdout, hook.stderr], [0, "{}", ""]);
+	assert.equal(existsSync(join(sb.root, "pend", "turns.jsonl")), false);
+	// even with a turn in it, there is no observer to announce to
+	assert.equal(sb.turn("pend", 1).status, 0);
+	const send = sb.run(["watch", "send", "--link", "pend"]);
+	assert.equal(send.status, 0, send.stderr);
+	assert.deepEqual(sb.prompts(), []);
+	assert.deepEqual(sb.readCalls(), []);
+});
