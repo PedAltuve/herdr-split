@@ -18,7 +18,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UsageError } from "./split.ts";
@@ -87,6 +87,36 @@ function alive(pid: number): boolean {
 const GUARD_STALE_MS = 5_000;
 
 /**
+ * Clear `guard` when its holder crashed (it is older than a few seconds). The guard is first renamed aside, and only the
+ * renamed file is judged and deleted: a fresh guard another process created after our look is never removed, because the
+ * rename takes whatever file is there and a fresh one is put back. Exported for tests: `beforeRemove` runs between the
+ * first look and the rename, as another process could.
+ */
+export function clearStaleGuard(guard: string, beforeRemove?: () => void): void {
+	const aside = `${guard}.${process.pid}.${randomBytes(4).toString("hex")}.aside`;
+	try {
+		if (Date.now() - statSync(guard).mtimeMs <= GUARD_STALE_MS) return;
+		beforeRemove?.();
+		renameSync(guard, aside);
+	} catch {
+		return; // already gone
+	}
+	try {
+		if (Date.now() - statSync(aside).mtimeMs > GUARD_STALE_MS) return;
+		// We moved a fresh guard: give it back unless yet another one was created in its place.
+		try {
+			linkSync(aside, guard);
+		} catch {
+			// the place is taken again; the moved guard's holder finishes without one
+		}
+	} catch {
+		// vanished
+	} finally {
+		rmSync(aside, { force: true });
+	}
+}
+
+/**
  * Run `fn` while holding `<lock>.reclaim`, the guard that serialises everything that removes a lock file (stale
  * recovery and release). Whoever holds it is the only one who can delete or replace the lock, so a check of the lock
  * and the removal that follows it cannot be separated by another process. A guard older than a few seconds is a crashed
@@ -95,17 +125,16 @@ const GUARD_STALE_MS = 5_000;
 function withGuard(lock: string, fn: () => void, force: boolean): void {
 	const guard = `${lock}.reclaim`;
 	const deadline = Date.now() + 10_000;
+	const mine = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
-			closeSync(openSync(guard, "wx", 0o600));
+			const fd = openSync(guard, "wx", 0o600);
+			writeFileSync(fd, mine);
+			closeSync(fd);
 			break;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
-			try {
-				if (Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS) rmSync(guard, { force: true });
-			} catch {
-				// already gone
-			}
+			clearStaleGuard(guard);
 			if (Date.now() > deadline) {
 				if (force) fn();
 				return;
@@ -116,7 +145,12 @@ function withGuard(lock: string, fn: () => void, force: boolean): void {
 	try {
 		fn();
 	} finally {
-		rmSync(guard, { force: true });
+		// Only our own guard: one that was judged stale meanwhile and replaced belongs to another process.
+		try {
+			if (readFileSync(guard, "utf8") === mine) rmSync(guard, { force: true });
+		} catch {
+			// gone already
+		}
 	}
 }
 
@@ -141,17 +175,22 @@ function reclaimIfStale(lock: string): void {
 
 /** Release `lock` only if it still holds `token` (this process's): a lock another process took over is never removed. */
 function release(lock: string, token: string): void {
-	withGuard(
-		lock,
-		() => {
-			try {
-				if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
-			} catch {
-				// not ours any more, or already gone
-			}
-		},
-		true,
-	);
+	// Best effort: a release runs in a `finally`, so it must never replace the operation's own result or error.
+	try {
+		withGuard(
+			lock,
+			() => {
+				try {
+					if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
+				} catch {
+					// not ours any more, or already gone
+				}
+			},
+			true,
+		);
+	} catch (e) {
+		console.error(`herdr-split: could not release the lock ${lock}: ${(e as Error).message}`);
+	}
 }
 
 /** Take an exclusive-create lock file; its token (`pid:random`, the file's content) when taken, undefined when another live process still holds it after `waitMs`. */

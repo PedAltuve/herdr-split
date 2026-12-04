@@ -1,11 +1,11 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { announce, NOTES_HEADER, openLink, type Run } from "./watch.ts";
+import { announce, clearStaleGuard, NOTES_HEADER, openLink, type Run } from "./watch.ts";
 
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 
@@ -620,4 +620,52 @@ test("S15: notes reject Unicode format characters (bidi, isolates, zero-width, B
 	// Ordinary non-ASCII text, emoji and combining marks stay valid.
 	assert.equal(sb.run(["note", "--link", "fmt", "--from", "critic", "--text", "revisá la función: añadir ✓ é 日本語"]).status, 0);
 	assert.equal(readdirSync(join(sb.root, "fmt", "notes")).length, 1);
+});
+
+test("S24: clearing a stale guard never removes a fresh guard another process created meanwhile; a stale one is cleared", () => {
+	const sb = sandbox();
+	const guard = join(sb.dir, "x.reclaim");
+	const old = new Date(Date.now() - 60_000);
+	writeFileSync(guard, "old-holder");
+	utimesSync(guard, old, old);
+	// Between our look at the stale guard and our removal, another process cleared it and took a fresh one.
+	clearStaleGuard(guard, () => {
+		rmSync(guard);
+		writeFileSync(guard, "fresh-holder");
+	});
+	assert.equal(readFileSync(guard, "utf8"), "fresh-holder");
+	assert.deepEqual(readdirSync(sb.dir).filter((n) => n.startsWith("x.reclaim")), ["x.reclaim"]);
+	writeFileSync(guard, "crashed-holder");
+	utimesSync(guard, old, old);
+	clearStaleGuard(guard);
+	assert.deepEqual(readdirSync(sb.dir).filter((n) => n.startsWith("x.reclaim")), []);
+	// A fresh guard is left alone.
+	writeFileSync(guard, "live-holder");
+	clearStaleGuard(guard);
+	assert.equal(readFileSync(guard, "utf8"), "live-holder");
+});
+
+test("S24: a lock that cannot be released never replaces the operation's own error; one stderr line says so", (t) => {
+	const sb = sandbox();
+	sb.open("rel");
+	sb.turn("rel", 1);
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	const err = mock.method(console, "error", () => {});
+	try {
+		// The link directory vanishes while the announce runs (pruned, or deleted by hand): the update fails with the operation's own error, and so does the release.
+		const run: Run = (args) => {
+			if (args[0] === "agent") rmSync(join(sb.root, "rel"), { recursive: true });
+			return { code: 0, stdout: "{}", stderr: "" };
+		};
+		assert.throws(() => announce("rel", run), { message: "no such link" });
+		const lines = err.mock.calls.map((c) => String(c.arguments[0]));
+		assert.equal(lines.length, 1);
+		assert.match(lines[0]!, /^herdr-split: could not release the lock .*announce\.lock: .+/);
+	} finally {
+		err.mock.restore();
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+	void t;
 });
