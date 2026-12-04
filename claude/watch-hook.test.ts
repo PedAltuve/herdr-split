@@ -93,13 +93,13 @@ test("S7: the stop hook forwards the remembered prompt and the last reply to eve
 	assert.deepEqual(sb.readCalls(), []);
 });
 
-test("S7: the stop hook consumes the prompt: a second stop without a new prompt forwards an empty one", () => {
+test("S7: the stop hook consumes the prompt: a second stop without a new prompt forwards nothing", () => {
 	const sb = sandbox();
 	open(sb, "rev");
 	hook(sb, "prompt", { session_id: "s1", prompt: "first" });
 	hook(sb, "stop", { session_id: "s1", last_assistant_message: "r1" });
 	hook(sb, "stop", { session_id: "s1", last_assistant_message: "r2" });
-	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["first", "r1"], ["", "r2"]]);
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["first", "r1"]]);
 	assert.equal(existsSync(join(sb.link, "rev", "prompt-s1.txt")), false);
 });
 
@@ -113,12 +113,15 @@ test("S2/S7: an every-turn link is announced to its observer by a detached send"
 	assert.match(prompt[3]!, /^\[herdr-split watch ev\] turn 1 of the source conversation/);
 });
 
-test("S7: a stop without a remembered prompt still forwards the reply; a missing reply forwards an empty one", () => {
+test("S7: a stop without a remembered prompt (the turn that opened the link) forwards nothing; a missing reply forwards an empty one", () => {
 	const sb = sandbox();
 	open(sb, "rev");
-	assert.equal(hook(sb, "stop", { session_id: "fresh", last_assistant_message: "r" }).status, 0);
+	const opening = hook(sb, "stop", { session_id: "fresh", last_assistant_message: "herdr-split: pick the branch point in pane w1:p7" });
+	assert.deepEqual([opening.status, opening.stdout, opening.stderr], [0, "", ""]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	hook(sb, "prompt", { session_id: "fresh", prompt: "q" });
 	assert.equal(hook(sb, "stop", { session_id: "fresh" }).status, 0);
-	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["", "r"], ["", ""]]);
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["q", ""]]);
 });
 
 test("S7: a failing hook never exits non-zero: bad JSON, unknown event or source, broken state", () => {

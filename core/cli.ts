@@ -521,7 +521,9 @@ async function watchHook(source: string | undefined, event: string | undefined):
 					} catch (e) {
 						problems.push((e as Error).message);
 					}
-					if (isSplitInvocation(prompt)) continue;
+					// No remembered prompt: this turn's prompt hook ran before the link existed (the /split --watch turn that
+					// opened it) or failed, so it is not a turn to forward.
+					if (!prompt || isSplitInvocation(prompt)) continue;
 					const done = forward(link, { source: "claude", prompt, reply: input.last_assistant_message });
 					if (done?.announce) spawnAnnounce(link);
 				}
