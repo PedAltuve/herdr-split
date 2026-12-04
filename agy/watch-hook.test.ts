@@ -172,7 +172,7 @@ test("S8/agy: a failing hook still prints {} and exits 0: bad input, unknown eve
 	}
 	const unreadable = hook(sb, "stop", { lastUserInput: "q", transcriptPath: join(sb.dir, "missing.jsonl") });
 	assert.deepEqual([unreadable.status, unreadable.stdout], [0, "{}"]);
-	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["q", ""]]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
 	const broken = hook(sb, "pre", { invocationNum: 0, lastUserInput: "p" }, { XDG_STATE_HOME: "/proc/nope/x" });
 	assert.deepEqual([broken.status, broken.stdout], [0, "{}"]);
 	const nopane = hook(sb, "bogus", "{}", { HERDR_PANE_ID: undefined });
@@ -206,4 +206,75 @@ test("S5/agy: a link opened without a conversation identity (an old link) matche
 	openFor(sb, "old");
 	hook(sb, "stop", { lastUserInput: "p", conversationId: "convX", transcriptPath: transcript(sb, [user(0, "p"), model(1, "r")]) });
 	assert.deepEqual(turns(sb, "old").map((t) => [t.prompt, t.reply]), [["p", "r"]]);
+});
+
+// ---- watch follow-ups S7: never forward an empty or mispaired reply ----
+
+test("S7/agy: an unreadable transcript, or none, forwards nothing: one stderr line, {} and exit 0", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const missing = hook(sb, "stop", { lastUserInput: "q", transcriptPath: join(sb.dir, "missing.jsonl") });
+	assert.deepEqual([missing.status, missing.stdout], [0, "{}"]);
+	assert.match(missing.stderr, /^herdr-split: watch-hook: cannot read the transcript: .+; the turn was not forwarded\n$/);
+	const none = hook(sb, "stop", { lastUserInput: "q" });
+	assert.deepEqual([none.status, none.stdout, none.stderr], [0, "{}", "herdr-split: watch-hook: the hook input has no transcriptPath; the turn was not forwarded\n"]);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	assert.equal(JSON.parse(readFileSync(join(sb.link, "rev", "link.json"), "utf8")).seq, 0);
+});
+
+test("S7/agy: a transcript that lags (its last user step is not the hook's prompt) forwards nothing, never the previous reply", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const lagging = transcript(sb, [user(0, "old question"), model(1, "old reply")]);
+	const r = hook(sb, "stop", { lastUserInput: "new question", transcriptPath: lagging });
+	assert.deepEqual([r.status, r.stdout], [0, "{}"]);
+	assert.equal(r.stderr, "herdr-split: watch-hook: the transcript does not end with this prompt yet (it lags); the turn was not forwarded\n");
+	const empty = hook(sb, "stop", { lastUserInput: "new question", transcriptPath: transcript(sb, [model(1, "orphan")]) });
+	assert.deepEqual([empty.status, empty.stdout], [0, "{}"]);
+	assert.match(empty.stderr, /it lags\); the turn was not forwarded\n$/);
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	// once the transcript caught up the turn is forwarded with its own reply
+	hook(sb, "stop", { lastUserInput: "new question", transcriptPath: transcript(sb, [user(0, "old question"), model(1, "old reply"), user(2, "new question"), model(3, "new reply")]) });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["new question", "new reply"]]);
+});
+
+test("S7/agy preserve: a readable, matching transcript whose turn has no MODEL text still forwards an empty reply", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const r = hook(sb, "stop", { lastUserInput: "q", transcriptPath: transcript(sb, [user(0, "q"), model(1)]) });
+	assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}", ""]);
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["q", ""]]);
+});
+
+// ---- watch follow-ups S6/S21/S22 through the hooks ----
+
+test("S6/agy: a request whose closing tag is followed by a newline or an unknown block is still the prompt", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const rows = [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nreal prompt\n</USER_REQUEST>\n<OTHER_BLOCK>\nx\n</OTHER_BLOCK>\n" }, model(1, "reply")];
+	const r = hook(sb, "stop", { lastUserInput: "<USER_REQUEST>\nreal prompt\n</USER_REQUEST>\n", transcriptPath: transcript(sb, rows) });
+	assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}", ""]);
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["real prompt", "reply"]]);
+});
+
+test("S21/agy: the text the real pre hook injects, fed to stop as lastUserInput, is recognised as notes: the user's own prompt is forwarded", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	note(sb, "rev", "check the edge case");
+	const pre = hook(sb, "pre", { invocationNum: 0, lastUserInput: "did a note arrive?" });
+	const injectedText = JSON.parse(pre.stdout).injectSteps[0].userMessage as string;
+	const injected = { step_index: 1, source: "SYSTEM_SDK", type: "USER_INPUT", content: `<USER_REQUEST>\n${injectedText}\n</USER_REQUEST>` };
+	const r = hook(sb, "stop", { lastUserInput: injectedText, transcriptPath: transcript(sb, [user(0, "did a note arrive?"), injected, model(2, "yes")]) });
+	assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}", ""]);
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["did a note arrive?", "yes"]]);
+});
+
+test("S22/agy: a user step with another or no source stays the user's prompt; a SYSTEM_SDK step does not", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const step = (n: number, text: string, source?: string) => ({ step_index: n, ...(source ? { source } : {}), type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+	hook(sb, "stop", { transcriptPath: transcript(sb, [step(0, "typed", "USER_IMPLICIT"), model(1, "r1")]) });
+	hook(sb, "stop", { transcriptPath: transcript(sb, [step(0, "no source"), model(1, "r2")]) });
+	hook(sb, "stop", { transcriptPath: transcript(sb, [step(0, "typed"), step(1, "injected", "SYSTEM_SDK"), model(2, "r3")]) });
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["typed", "r1"], ["no source", "r2"], ["typed", "r3"]]);
 });

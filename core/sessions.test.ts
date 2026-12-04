@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastSplitArgs, readSession, writeClaudeBranch, renderTranscript } from "./sessions.ts";
+import { agyUserText, lastSplitArgs, readSession, writeClaudeBranch, renderTranscript } from "./sessions.ts";
 
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 
@@ -174,4 +174,21 @@ test("agy: lastSplitArgs reads the first line typed after /split from the last U
 test("agy: a transcript without a wrapper is read as plain text", () => {
 	const rows = [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "plain prompt" }, agyModel(1, "ok")];
 	assert.equal(readSession("agy", tmp("t.jsonl", jsonl(rows))).turns[0]!.prompt, "plain prompt");
+});
+
+test("S6/agy: USER_REQUEST is unwrapped when the closing tag ends the content, has a trailing newline or is followed by any other block", () => {
+	const wrap = (after: string) => `<USER_REQUEST>\nbuild it\nsecond line\n</USER_REQUEST>${after}`;
+	for (const after of ["", "\n", "\n\n  ", "\n<ADDITIONAL_METADATA>\nt\n</ADDITIONAL_METADATA>", "\n<OTHER_BLOCK>\nx\n</OTHER_BLOCK>\n", "\n<USER_SETTINGS_CHANGE>\ns\n</USER_SETTINGS_CHANGE>\n<MORE>y</MORE>"]) {
+		assert.equal(agyUserText(wrap(after)), "build it\nsecond line", JSON.stringify(after));
+	}
+	// a closing tag mentioned inside the request, not on its own line, does not end it
+	assert.equal(agyUserText("<USER_REQUEST>\nkeep </USER_REQUEST> inside\n</USER_REQUEST>\n"), "keep </USER_REQUEST> inside");
+});
+
+test("S22/agy: only a USER_INPUT whose source is SYSTEM_SDK is ignored; any other or missing source is a user step", () => {
+	const row = (step: number, text: string, source?: string) => ({ step_index: step, ...(source === undefined ? {} : { source }), type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+	const rows = [row(0, "typed explicit", "USER_EXPLICIT"), agyModel(1, "a"), row(2, "hook injected", "SYSTEM_SDK"), row(3, "no source"), row(4, "implicit", "USER_IMPLICIT"), row(5, "odd source", "SOMETHING_NEW")];
+	const s = readSession("agy", tmp("t.jsonl", jsonl(rows)));
+	assert.deepEqual(s.path.filter((e) => e.role === "user").map((e) => e.text), ["typed explicit", "no source", "implicit", "odd source"]);
+	assert.deepEqual(s.turns.map((t) => t.prompt), ["typed explicit", "no source", "implicit", "odd source"]);
 });

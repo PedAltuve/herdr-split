@@ -153,7 +153,8 @@ export function isSplitInvocation(text: string): boolean {
 	return /^\s*\/split(?:\s|$)/.test(text);
 }
 
-const AGY_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>(?:\n<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*)?$/;
+// The closing tag sits on its own line and is followed by nothing but whitespace, or by any other block (`<NAME>…`).
+const AGY_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>(?:\s*$|\n<[A-Z][A-Z_]*>[\s\S]*$)/;
 const AGY_BLOCKS = /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>\s*/g;
 
 /** What the user typed in an agy USER_INPUT step: the text inside <USER_REQUEST>, or the plain content without metadata blocks. */
@@ -166,8 +167,9 @@ export function agyUserText(content: unknown): string {
 function agyEntry(row: Record<string, unknown>): PathEntry {
 	const id = String(row.step_index);
 	const content = typeof row.content === "string" ? row.content : "";
-	// A USER_INPUT a hook injected (source SYSTEM_SDK, e.g. observer notes) is not something the user typed.
-	if (row.type === "USER_INPUT" && row.source !== undefined && row.source !== "USER_EXPLICIT") return { id, role: "other", prompt: false, text: "", toolCalls: [], raw: row };
+	// Only a USER_INPUT a hook injected (source SYSTEM_SDK, e.g. observer notes) is not something the user typed;
+	// any other or missing source stays a user step, so a genuine prompt is never dropped.
+	if (row.type === "USER_INPUT" && row.source === "SYSTEM_SDK") return { id, role: "other", prompt: false, text: "", toolCalls: [], raw: row };
 	if (row.type === "USER_INPUT") {
 		const text = agyUserText(content);
 		return { id, role: "user", prompt: text.length > 0 && !isSplitInvocation(text), text, toolCalls: [], raw: row };

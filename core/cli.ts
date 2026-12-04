@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { acceptedOptions, helpJson, helpText, slashUsage, usageLine } from "./help.ts";
-import { addNote, announce, closeLink, drain, forward, listOpen, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
-import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
+import { addNote, announce, closeLink, drain, forward, listOpen, NOTES_HEADER, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
+import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type PathEntry, type SourceKind } from "./sessions.ts";
 import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
 import {
 	listAgents,
@@ -501,16 +501,26 @@ async function watchHook(source: string | undefined, event: string | undefined):
 	return 0;
 }
 
+/** The steps of the agy transcript the hook points at; a missing or unreadable one is an error naming the reason. */
+function agyTranscript(input: { transcriptPath?: unknown }): PathEntry[] {
+	if (typeof input.transcriptPath !== "string") throw new Error("the hook input has no transcriptPath");
+	try {
+		return readSession("agy", input.transcriptPath).path;
+	} catch (e) {
+		throw new Error(`cannot read the transcript: ${(e as Error).message}`);
+	}
+}
+
 /**
  * The prompt of the turn an agy hook runs in: `lastUserInput` (plain), else the last user step of the transcript.
  * After `pre` injected notes as a user step, `lastUserInput` is that injected text, so the transcript's last step the
  * user typed wins then.
  */
 function agyPrompt(input: { lastUserInput?: unknown; transcriptPath?: unknown }): string {
-	const typed = () => (typeof input.transcriptPath === "string" ? (readSession("agy", input.transcriptPath).path.findLast((e) => e.role === "user")?.text ?? "") : "");
+	const typed = () => agyTranscript(input).findLast((e) => e.role === "user")?.text ?? "";
 	if (typeof input.lastUserInput !== "string") return typed();
 	const last = agyUserText(input.lastUserInput);
-	return last.startsWith("Notes from the observer watching this conversation") ? typed() : last;
+	return last.startsWith(NOTES_HEADER) ? typed() : last;
 }
 
 /**
@@ -555,14 +565,17 @@ async function agyHook(event: string | undefined): Promise<number> {
 		const problems: string[] = [];
 		const prompt = agyPrompt(input);
 		if (isSplitInvocation(prompt)) return finish(out);
-		let reply = "";
+		// Never forward an empty reply from an unreadable transcript, nor pair this prompt with the previous turn's reply
+		// when the transcript lags: its last user step must be this prompt.
+		let path: PathEntry[];
 		try {
-			if (typeof input.transcriptPath !== "string") throw new Error("the hook input has no transcriptPath");
-			const path = readSession("agy", input.transcriptPath).path;
-			reply = path.slice(path.findLastIndex((e) => e.role === "user") + 1).findLast((e) => e.role === "assistant" && e.text.trim())?.text ?? "";
+			path = agyTranscript(input);
 		} catch (e) {
-			problems.push(`cannot read the transcript: ${(e as Error).message}`);
+			throw new Error(`${(e as Error).message}; the turn was not forwarded`);
 		}
+		const at = path.findLastIndex((e) => e.role === "user");
+		if (at < 0 || path[at]!.text !== prompt) throw new Error("the transcript does not end with this prompt yet (it lags); the turn was not forwarded");
+		const reply = path.slice(at + 1).findLast((e) => e.role === "assistant" && e.text.trim())?.text ?? "";
 		for (const { link } of mine) {
 			try {
 				const done = forward(link, { source: "agy", prompt, reply });
