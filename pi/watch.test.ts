@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { registerWatch, type CliResult } from "./watch.ts";
+
+const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 
 type Handler = (event: any, ctx: any) => Promise<unknown>;
 
@@ -9,12 +16,11 @@ function setup(opts: { env?: Record<string, string | undefined>; links?: { link:
 	const calls: { args: string[]; input?: string }[] = [];
 	const run = async (args: string[], input?: string): Promise<CliResult> => {
 		calls.push({ args, input });
-		if (args[1] === "list") return { code: 0, out: JSON.stringify(opts.links ?? []), err: "" };
 		if (opts.fail === args[1]) return { code: 1, out: "", err: "herdr-split: boom\n" };
 		if (args[1] === "drain") return { code: 0, out: opts.drains?.[args[3]!] ?? "", err: "" };
 		return { code: 0, out: "", err: "" };
 	};
-	registerWatch({ on: (name: string, h: Handler) => (handlers[name] = h) } as never, { run, env: "env" in opts ? opts.env! : { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
+	registerWatch({ on: (name: string, h: Handler) => (handlers[name] = h) } as never, { run, list: () => opts.links ?? [], env: "env" in opts ? opts.env! : { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
 	return { handlers, calls };
 }
 
@@ -26,8 +32,8 @@ test("S7: a settled turn is forwarded to every open link of this pane: last prom
 	const { handlers, calls } = setup({ links: [{ link: "rev" }, { link: "sec" }] });
 	const branch = [entry("user", "old"), entry("assistant", "older"), entry("user", [{ type: "text", text: "build" }, { type: "image" }, { type: "text", text: "it" }]), { type: "custom" }, entry("assistant", [{ type: "text", text: "working" }]), entry("toolResult", "x"), entry("assistant", "done")];
 	await handlers.agent_settled!({ aborted: false }, ctx(branch));
-	assert.deepEqual(calls.map((c) => c.args), [["watch", "list", "--source-pane", "w1:p1"], ["watch", "forward", "--link", "rev"], ["watch", "forward", "--link", "sec"]]);
-	for (const c of calls.slice(1)) assert.deepEqual(JSON.parse(c.input!), { source: "pi", prompt: "build\nit", reply: "done" });
+	assert.deepEqual(calls.map((c) => c.args), [["watch", "forward", "--link", "rev"], ["watch", "forward", "--link", "sec"]]);
+	for (const c of calls) assert.deepEqual(JSON.parse(c.input!), { source: "pi", prompt: "build\nit", reply: "done" });
 });
 
 test("S7: an aborted turn, a missing pane id or no open link forwards nothing", async () => {
@@ -40,7 +46,7 @@ test("S7: an aborted turn, a missing pane id or no open link forwards nothing", 
 	assert.deepEqual(noPane.calls, []);
 	const none = setup({ links: [] });
 	await none.handlers.agent_settled!({ aborted: false }, ctx([entry("user", "x")]));
-	assert.deepEqual(none.calls.map((c) => c.args[1]), ["list"]);
+	assert.deepEqual(none.calls, []);
 });
 
 test("S7: a failing forward is a warning, never an exception", async () => {
@@ -55,7 +61,7 @@ test("S7: before a user prompt the pending notes of each link come back as one d
 	const { handlers, calls } = setup({ links: [{ link: "rev" }, { link: "sec" }, { link: "idle" }], drains: { rev: "NOTES-REV\n", sec: "NOTES-SEC\n" } });
 	const out = await handlers.before_agent_start!({ messageType: "user" }, ctx([]));
 	assert.deepEqual(out, { message: { customType: "herdr-split-watch", content: "NOTES-REV\n\nNOTES-SEC\n", display: true } });
-	assert.deepEqual(calls.map((c) => c.args), [["watch", "list", "--source-pane", "w1:p1"], ["watch", "drain", "--link", "rev"], ["watch", "drain", "--link", "sec"], ["watch", "drain", "--link", "idle"]]);
+	assert.deepEqual(calls.map((c) => c.args), [["watch", "drain", "--link", "rev"], ["watch", "drain", "--link", "sec"], ["watch", "drain", "--link", "idle"]]);
 });
 
 test("S7: other prompts and empty inboxes inject nothing and drain nothing", async () => {
@@ -64,4 +70,36 @@ test("S7: other prompts and empty inboxes inject nothing and drain nothing", asy
 	assert.deepEqual(other.calls, []);
 	const empty = setup({ links: [{ link: "rev" }] });
 	assert.equal(await empty.handlers.before_agent_start!({ messageType: "user" }, ctx([])), undefined);
+});
+
+test("S2: with no open link a prompt and a settled turn spawn no process at all; links opened or closed by another process are seen at once", async () => {
+	const state = mkdtempSync(join(tmpdir(), "herdr-split-pi-state-"));
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = state;
+	try {
+		const handlers: Record<string, Handler> = {};
+		const calls: string[][] = [];
+		const run = async (args: string[]): Promise<CliResult> => (calls.push(args), { code: 0, out: "", err: "" });
+		registerWatch({ on: (name: string, h: Handler) => (handlers[name] = h) } as never, { run, env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
+		const cli = (...args: string[]) => assert.equal(spawnSync(BIN, args, { env: { ...process.env, XDG_STATE_HOME: state }, encoding: "utf8" }).status, 0);
+		const turn = async () => {
+			await handlers.before_agent_start!({ messageType: "user" }, ctx([]));
+			await handlers.agent_settled!({ aborted: false }, ctx([entry("user", "x"), entry("assistant", "y")]));
+		};
+		await turn();
+		assert.deepEqual(calls, []);
+		cli("watch", "open", "--link", "other-pane", "--observer", "w1:p7", "--source-pane", "w9:p9");
+		await turn();
+		assert.deepEqual(calls, []);
+		cli("watch", "open", "--link", "mine", "--observer", "w1:p8", "--source-pane", "w1:p1");
+		await turn();
+		assert.deepEqual(calls.map((c) => c.slice(0, 4)), [["watch", "drain", "--link", "mine"], ["watch", "forward", "--link", "mine"]]);
+		cli("watch", "close", "--link", "mine");
+		calls.length = 0;
+		await turn();
+		assert.deepEqual(calls, []);
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
 });

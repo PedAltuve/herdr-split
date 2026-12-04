@@ -1,14 +1,16 @@
 /**
  * Pi as the source of watch links (`/split --watch`). On `agent_settled` the finished turn goes to every
  * open link of this pane; on `before_agent_start` the observers' pending notes are injected into the
- * user's prompt. Both are no-ops outside Herdr or when no link is open; the link store is the core's
- * `herdr-split watch ...` commands.
+ * user's prompt. Both are no-ops outside Herdr or when no link is open, and then spawn no process: the open
+ * links are read in-process from the link store (a few small files, so a link opened or closed by the CLI or another
+ * agent is seen at once). Only when links exist does the adapter call the core's `herdr-split watch forward|drain`.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { listOpen } from "../core/watch.ts";
 
 export interface CliResult {
 	code: number;
@@ -52,17 +54,16 @@ export function lastTurn(branch: unknown[]): { prompt: string; reply: string } {
 	return { prompt, reply };
 }
 
-export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; env?: Record<string, string | undefined> } = {}): void {
+export function registerWatch(pi: ExtensionAPI, opts: { run?: RunCli; list?: (pane: string) => { link: string }[]; env?: Record<string, string | undefined> } = {}): void {
 	const run = opts.run ?? runCli;
+	const list = opts.list ?? ((pane: string) => listOpen(pane));
 	const env = opts.env ?? process.env;
-	/** The open links whose source is this pane; none outside Herdr or when listing fails. */
+	/** The open links whose source is this pane; none outside Herdr or when the store cannot be read. No process is spawned. */
 	const openLinks = async (): Promise<string[]> => {
 		const pane = env.HERDR_PANE_ID;
 		if (env.HERDR_ENV !== "1" || !pane) return [];
-		const r = await run(["watch", "list", "--source-pane", pane]);
-		if (r.code !== 0) return [];
 		try {
-			return (JSON.parse(r.out) as { link: string }[]).map((l) => l.link);
+			return list(pane).map((l) => l.link);
 		} catch {
 			return [];
 		}

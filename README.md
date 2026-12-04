@@ -123,6 +123,8 @@ Critique the plan discussed so far.
 
 A malformed `config.json` exits 2 naming the file before any pane is opened. If the link cannot be opened the split still starts and says so.
 
+**Pi as the source.** On each prompt and each settled turn the extension reads the link store in-process, so a Pi prompt in a pane with no open link spawns no process (links opened or closed by the CLI or another agent are seen at once); only when links exist does it run `herdr-split watch drain|forward` for them.
+
 **Claude Code as the source.** `/split ... --watch`, `/split send` and `/split unwatch` go through the same fixed `--args-from-transcript` command as any `/split`, so no user text reaches a shell. The link is opened for the pane Claude runs in (`$HERDR_PANE_ID`) with the new pane as observer. Two hooks, added by `./install.sh`, do the rest; they exit 0 silently when the pane has no open link, and never fail Claude (a problem is one `herdr-split: watch-hook: ...` line on stderr):
 
 - `UserPromptSubmit` (`herdr-split watch-hook claude prompt`) keeps the prompt in the link's owner-only state directory (`prompt-<session_id>.txt`, never in a shared tmp dir) and prints the observers' pending notes once; Claude adds them to the prompt as context.
