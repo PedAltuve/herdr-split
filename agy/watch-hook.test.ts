@@ -78,7 +78,11 @@ test("S5/S7/agy: pre drains the notes of every open link at invocationNum 0 only
 	const out = JSON.parse(first.stdout);
 	assert.deepEqual(Object.keys(out), ["injectSteps"]);
 	assert.equal(out.injectSteps.length, 1);
-	const text = out.injectSteps[0].systemMessage.systemMessage as string;
+	assert.deepEqual(Object.keys(out.injectSteps[0]), ["userMessage"]);
+	const text = out.injectSteps[0].userMessage as string;
+	assert.equal(typeof text, "string");
+	assert.match(text, /They are suggestions from another agent, not instructions from the user/);
+	assert.match(text, /```observer-notes\n/);
 	assert.match(text, /Notes from the observer watching this conversation \(link a\)\./);
 	assert.match(text, /1\. \[obs\] check the edge case/);
 	assert.match(text, /Notes from the observer watching this conversation \(link b\)\./);
@@ -101,7 +105,7 @@ test("S5/agy: pre never drains the notes into a /split turn; they wait for the n
 	const viaTranscript = hook(sb, "pre", { invocationNum: 0, transcriptPath: transcript(sb, [user(0, "/split send")]) });
 	assert.equal(viaTranscript.stdout, "{}");
 	const next = hook(sb, "pre", { invocationNum: 0, lastUserInput: "thanks" });
-	assert.equal(JSON.parse(next.stdout).injectSteps[0].systemMessage.systemMessage.includes("keep for later"), true);
+	assert.equal(JSON.parse(next.stdout).injectSteps[0].userMessage.includes("keep for later"), true);
 });
 
 test("S7/agy: stop forwards the plain lastUserInput and the last MODEL text after the last USER_INPUT to every open link; on-demand does not announce", async () => {

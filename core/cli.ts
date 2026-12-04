@@ -504,7 +504,7 @@ function agyPrompt(input: { lastUserInput?: unknown; transcriptPath?: unknown })
 
 /**
  * Internal `watch-hook agy pre|stop`: agy's PreInvocation / Stop hooks (hook JSON on stdin; stdout must be JSON).
- * `pre` injects the pending observer notes of every open link of this pane as a system step, only on the first model
+ * `pre` injects the pending observer notes of every open link of this pane as a user-level step (`userMessage`, never a system step), only on the first model
  * call of a turn (invocationNum 0); `stop` forwards the finished turn (lastUserInput plus the last model text of the
  * transcript) to every open link. A /split turn does neither. It always prints `{}` or one JSON object and exits 0;
  * it does nothing (no stdin read) without HERDR_PANE_ID or an open link, and a problem is one stderr line.
@@ -534,7 +534,7 @@ async function agyHook(event: string | undefined): Promise<number> {
 					problems.push(`link ${link}: ${(e as Error).message}`);
 				}
 			}
-			if (notes) out = JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: notes } }] });
+			if (notes) out = JSON.stringify({ injectSteps: [{ userMessage: notes }] });
 			if (problems.length) throw new Error([...new Set(problems)].join("; "));
 			return finish(out);
 		}
