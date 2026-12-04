@@ -14,6 +14,8 @@ export interface SplitCommand {
 	name?: string;
 	/** `--watch` (on-demand) or `--watch=every-turn`: the new split observes this conversation. */
 	watch?: "on-demand" | "every-turn";
+	/** `--watch` was given without a mode (`watch` is then "on-demand"): a project role's `watch:` may pick the mode. */
+	bare?: true;
 	/** One line, at most PROMPT_LIMIT characters. */
 	prompt?: string;
 }
@@ -52,6 +54,7 @@ export function parseSplitCommand(text: string, agents: Agent[], roles: Role[]):
 			if (value !== "on-demand" && value !== "every-turn") throw new UsageError(`--watch must be on-demand or every-turn, got "${value}"`);
 			if (out.watch !== undefined) throw new UsageError("--watch can be given only once");
 			out.watch = value;
+			if (t === "--watch") out.bare = true;
 		} else if (t.startsWith("-")) break;
 		else if (out.agent === undefined) out.agent = t;
 		else if (!decided && agents.some((a) => a.name === out.agent) && roles.some((r) => r.name === t)) {

@@ -5,7 +5,7 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type SourceKind = "pi" | "claude" | "agy";
 
@@ -153,7 +153,8 @@ export function isSplitInvocation(text: string): boolean {
 	return /^\s*\/split(?:\s|$)/.test(text);
 }
 
-const AGY_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>(?:\n<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*)?$/;
+// The closing tag sits on its own line and is followed by nothing but whitespace, or by any other block (`<NAME>…`).
+const AGY_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>(?:\s*$|\n<[A-Z][A-Z_]*>[\s\S]*$)/;
 const AGY_BLOCKS = /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>\s*/g;
 
 /** What the user typed in an agy USER_INPUT step: the text inside <USER_REQUEST>, or the plain content without metadata blocks. */
@@ -166,6 +167,9 @@ export function agyUserText(content: unknown): string {
 function agyEntry(row: Record<string, unknown>): PathEntry {
 	const id = String(row.step_index);
 	const content = typeof row.content === "string" ? row.content : "";
+	// Only a USER_INPUT a hook injected (source SYSTEM_SDK, e.g. observer notes) is not something the user typed;
+	// any other or missing source stays a user step, so a genuine prompt is never dropped.
+	if (row.type === "USER_INPUT" && row.source === "SYSTEM_SDK") return { id, role: "other", prompt: false, text: "", toolCalls: [], raw: row };
 	if (row.type === "USER_INPUT") {
 		const text = agyUserText(content);
 		return { id, role: "user", prompt: text.length > 0 && !isSplitInvocation(text), text, toolCalls: [], raw: row };
@@ -273,4 +277,17 @@ export function renderTranscript(session: Session, cutId: string): string {
 		if (e.role === "tool" && e.text.trim()) parts.push(`### Tool result\n\n${fence(clip(e.text.trim(), TOOL_RESULT_LIMIT))}`);
 	}
 	return parts.join("\n\n") + "\n";
+}
+
+/**
+ * The identity of a source conversation, as its own hooks report it: the Pi session file, the Claude Code `session_id`
+ * or the agy `conversationId`. `id` is the id the caller was given (`--session-id`); else it is derived from the file.
+ */
+export function conversationId(kind: SourceKind, file: string, id?: string): string | undefined {
+	if (kind === "pi") return file;
+	if (id) return id;
+	if (kind === "claude") return basename(file, ".jsonl") || undefined;
+	const parts = file.split(/[\\/]/);
+	const at = parts.length - 4;
+	return at >= 0 && parts.slice(at + 1).join("/") === ".system_generated/logs/transcript.jsonl" ? parts[at] : undefined;
 }

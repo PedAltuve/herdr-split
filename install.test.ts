@@ -27,6 +27,21 @@ function runWithPath(path: string, ...args: string[]) {
 	return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
+/** A PATH of one temp dir holding symlinks to just the tools install.sh needs, node only when asked: independent of what the host keeps in /usr/bin. */
+function isolatedPath(opts: { node: boolean }): string {
+	const tools = mkdtempSync(join(tmpdir(), "herdr-split-tools-"));
+	cleanup.push(tools);
+	for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "cmp", "printf", "rm", "rmdir", ...(opts.node ? ["node"] : [])]) {
+		const found = [dirname(process.execPath), "/usr/bin", "/bin"].map((d) => join(d, t)).find((f) => existsSync(f));
+		if (found) symlinkSync(found, join(tools, t));
+	}
+	return tools;
+}
+const cleanup: string[] = [];
+afterEach(() => {
+	for (const d of cleanup.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
 const stubOf = `export { default } from "${repo}/pi/index.ts";\n`;
 const bin = () => join(home, ".local/bin/herdr-split");
 const stubs = () => [".gentle-shell/agent", ".pi/agent"].map((d) => join(home, d, "extensions/split/index.ts"));
@@ -187,10 +202,20 @@ test("S9: no ~/.claude means no settings.json; without node the hooks are skippe
 	assert.equal(run().stdout.includes("hooks"), false);
 	assert.equal(existsSync(settings()), false);
 	mkdirSync(join(home, ".claude"));
-	const r = runWithPath("/usr/bin:/bin");
+	const r = runWithPath(isolatedPath({ node: false }));
 	assert.equal(r.code, 0);
 	assert.equal(existsSync(settings()), false);
 	assert.match(r.stderr, /warning: node not found on PATH; Claude Code watch hooks not installed\n/);
+});
+
+test("S19: the isolated PATH has no node, whatever the host keeps in /usr/bin", () => {
+	const path = isolatedPath({ node: false });
+	const r = spawnSync("/bin/sh", ["-c", "command -v node"], { env: { PATH: path }, encoding: "utf8" });
+	// Not found: bash exits 1, dash (Ubuntu's /bin/sh) exits 127; either way nothing is printed.
+	assert.notEqual(r.status, 0);
+	assert.equal(r.stdout, "");
+	assert.equal(existsSync(join(path, "node")), false);
+	assert.equal(existsSync(join(isolatedPath({ node: true }), "node")), true);
 });
 
 test("S9: the hook command is the installed link when it is ours, else the repo's own bin; never a home path baked into the repo", () => {
@@ -280,7 +305,7 @@ test("S9/agy: a malformed hooks.json is left untouched with a warning on install
 
 test("S9/agy: without node the agy hooks are skipped with a warning but the skill is linked", () => {
 	withGemini();
-	const r = runWithPath("/usr/bin:/bin");
+	const r = runWithPath(isolatedPath({ node: false }));
 	assert.equal(r.code, 0);
 	assert.equal(existsSync(hooksFile()), false);
 	assert.match(r.stderr, /warning: node not found on PATH; agy watch hooks not installed\n/);
@@ -292,4 +317,80 @@ test("S9/agy: the Claude install is unchanged when ~/.gemini exists: same settin
 	const r = run();
 	assert.equal(r.stdout.split("\n").slice(0, installLines().length).join("\n"), installLines().join("\n"));
 	assert.deepEqual(readSettings(), { hooks: ours() });
+});
+
+// ---- watch follow-ups S16-S18: exact ownership, compact format, uninstall without node ----
+
+const claudeCmd = (event: string, path = bin()) => `'${path}' watch-hook claude ${event}`;
+
+test("S16: a hand-written hook around the same subcommand is never replaced on install nor removed on uninstall", () => {
+	const handWritten = [
+		`HERDR_X=1 ${claudeCmd("prompt")}`,
+		`/opt/wrap.sh ${claudeCmd("prompt")}`,
+		`'/elsewhere/other-tool' watch-hook claude prompt`,
+		`"${bin()}" watch-hook claude prompt`,
+		`${claudeCmd("prompt")} --extra`,
+		`${claudeCmd("stop")}`,
+	];
+	const foreignStop = [`FOO=1 ${claudeCmd("stop")}`, `nice ${claudeCmd("stop")}`, `'/x/herdr-split-fork' watch-hook claude stop`, claudeCmd("prompt")];
+	const entry = (command: string) => ({ hooks: [{ type: "command", command }] });
+	const original = { hooks: { UserPromptSubmit: handWritten.map(entry), Stop: foreignStop.map(entry) } };
+	writeFileSync(settings(), JSON.stringify(original, null, 2) + "\n");
+	assert.equal(run().code, 0);
+	const merged = readSettings();
+	// the hand-written entries stay, in place, and exactly one of ours is added per event
+	assert.deepEqual(merged.hooks.UserPromptSubmit, [...original.hooks.UserPromptSubmit, ours().UserPromptSubmit[0]]);
+	assert.deepEqual(merged.hooks.Stop, [...original.hooks.Stop, ours().Stop[0]]);
+	assert.equal(run("--uninstall").code, 0);
+	assert.deepEqual(readSettings(), original);
+});
+
+test("S16 preserve: our own entries from another checkout (same format, other path) are updated in place and removed on uninstall", () => {
+	const old = (event: string) => ({ hooks: [{ type: "command", command: `'${"/old/it's/bin/herdr-split".replace(/'/g, "'\\''")}' watch-hook claude ${event}` }] });
+	writeFileSync(settings(), JSON.stringify({ hooks: { UserPromptSubmit: [old("prompt")], Stop: [old("stop")] } }));
+	assert.equal(run().code, 0);
+	assert.deepEqual(readSettings(), { hooks: ours() });
+	writeFileSync(settings(), JSON.stringify({ hooks: { UserPromptSubmit: [old("prompt")], Stop: [old("stop")] } }));
+	assert.equal(run("--uninstall").code, 0);
+	assert.deepEqual(readSettings(), {});
+});
+
+test("S17: a compact (single-line) settings.json and hooks.json stay compact; indented ones keep their exact indentation; exact bytes", () => {
+	withGemini();
+	const foreign = { model: "opus", hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "lint" }] }] } };
+	const expectedSettings = { model: "opus", hooks: { PreToolUse: foreign.hooks.PreToolUse, ...ours() } };
+	const expectedHooks = { ...herdrGroup, "herdr-split": group() };
+	for (const [indent, newline] of [[undefined, ""], [undefined, "\n"], [2, "\n"], ["\t", ""], [4, "\n"]] as const) {
+		writeFileSync(settings(), JSON.stringify(foreign, null, indent) + newline);
+		writeFileSync(hooksFile(), JSON.stringify(herdrGroup, null, indent) + newline);
+		assert.equal(run().code, 0);
+		const label = JSON.stringify([indent, newline]);
+		assert.equal(readFileSync(settings(), "utf8"), JSON.stringify(expectedSettings, null, indent) + newline, label);
+		assert.equal(readFileSync(hooksFile(), "utf8"), JSON.stringify(expectedHooks, null, indent) + newline, label);
+		const once = readFileSync(settings(), "utf8");
+		run();
+		assert.equal(readFileSync(settings(), "utf8"), once, label);
+		assert.equal(run("--uninstall").code, 0);
+		assert.equal(readFileSync(settings(), "utf8"), JSON.stringify({ model: "opus", hooks: foreign.hooks }, null, indent) + newline, label);
+		assert.equal(readFileSync(hooksFile(), "utf8"), JSON.stringify(herdrGroup, null, indent) + newline, label);
+	}
+});
+
+test("S18: uninstall without node leaves the Claude and agy hooks in place and says so on stderr; exit 0", () => {
+	withGemini();
+	assert.equal(run().code, 0);
+	const beforeSettings = readFileSync(settings(), "utf8");
+	const beforeHooks = readFileSync(hooksFile(), "utf8");
+	const r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.equal(r.code, 0);
+	assert.equal(r.stderr, "warning: node not found on PATH; Claude Code watch hooks left in place in " + settings() + "\nwarning: node not found on PATH; agy watch hooks left in place in " + hooksFile() + "\n");
+	assert.equal(readFileSync(settings(), "utf8"), beforeSettings);
+	assert.equal(readFileSync(hooksFile(), "utf8"), beforeHooks);
+	assert.equal(lstatSync(bin(), { throwIfNoEntry: false }), undefined);
+});
+
+test("S18 preserve/uninstall without node and without hook files prints no warning", () => {
+	withGemini();
+	const r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, ""]);
 });

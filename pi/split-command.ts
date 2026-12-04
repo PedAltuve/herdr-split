@@ -2,7 +2,7 @@
 import { parseSplitCommand } from "../core/command.ts";
 import { readSession } from "../core/sessions.ts";
 import { slashUsage } from "../core/help.ts";
-import { checkName, listRoles, loadRoles, resolveTarget, type Role } from "../core/roles.ts";
+import { checkName, listRoles, loadRoles, resolveTarget, resolveWatch, type Role } from "../core/roles.ts";
 import { listAgents, type Agent } from "../core/split.ts";
 
 /**
@@ -101,7 +101,7 @@ const withoutPrefix = (text: string) => text.trim().replace(/^herdr-split: /, ""
 
 /** The link a `/split send|unwatch [<name>]` is about: the named one, the only one, or the one the user picks. */
 async function chooseLink(deps: SplitDeps, name: string | undefined): Promise<OpenLink | undefined> {
-	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!]);
+	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!, "--source-session", deps.sessionFile]);
 	if (listed.code !== 0) throw new Error(withoutPrefix(listed.err || listed.out));
 	const links = (JSON.parse(listed.out) as OpenLink[]).filter((l) => name === undefined || l.name === name || l.link === name);
 	if (links.length === 0) {
@@ -193,7 +193,7 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		const launchArgs = ["launch", "--agent", first, ...(parsed.role ? ["--role", parsed.role] : []), "--source-kind", "pi", "--session", deps.sessionFile, "--cut", turn.cutId];
 		if (piFormat) launchArgs.push("--branched", deps.branch(deps.sessionFile, turn.cutId));
 		if (parsed.name) launchArgs.push("--name", parsed.name);
-		if (parsed.watch) launchArgs.push("--watch", parsed.watch);
+		if (parsed.watch) launchArgs.push("--watch", resolveWatch(parsed.watch, parsed.bare === true, resolved.role)!);
 		if (parsed.prompt) launchArgs.push("--prompt", parsed.prompt);
 		const { pane, agent, watch, watchError } = await deps.launch(launchArgs);
 		const opened = `Split opened in pane ${pane} with ${agent ?? resolved.agent?.name ?? parsed.role ?? first}`;

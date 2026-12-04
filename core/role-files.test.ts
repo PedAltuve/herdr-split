@@ -47,6 +47,7 @@ test("S2: a role file's body is the prompt and its front-matter pins the agent",
 		agent: "claude",
 		prompt: "# Critic\n\nReview the plan.\n\n- Each finding stands alone.",
 		source: join(f.projectDir, "critic.md"),
+		project: true,
 	});
 	assert.deepEqual(roles.find((r) => r.name === "notes"), { name: "notes", agent: undefined, prompt: "Take notes.", source: join(f.personalDir, "notes.md") });
 	assert.equal(roles.find((r) => r.name === "judge")?.source, "built-in");

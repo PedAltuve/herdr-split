@@ -346,9 +346,9 @@ function cliWith(links: unknown[], result = { code: 0, out: "", err: "" }) {
 
 test("S3: /split send announces the only open link of this pane and prints the core's answer", async () => {
 	const c = cliWith([link("rev", "w1:p7")], { code: 0, out: "announced turns 1-2 of link rev\n", err: "" });
-	const { d, log } = deps({ cli: c.cli });
+	const { d, log, file } = deps({ cli: c.cli });
 	await runSplit("send", d);
-	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "send", "--link", "rev"]]);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1", "--source-session", file], ["watch", "send", "--link", "rev"]]);
 	assert.deepEqual(log.notify, [["announced turns 1-2 of link rev", "info"]]);
 	assert.deepEqual(log.launched, []);
 	assert.equal(log.selectOptions, undefined);
@@ -408,9 +408,9 @@ test("S3: send and unwatch take at most one name and need Herdr", async () => {
 
 test("S4: /split unwatch closes the link and leaves the observer pane open", async () => {
 	const c = cliWith([link("rev", "w1:p7")]);
-	const { d, log } = deps({ cli: c.cli });
+	const { d, log, file } = deps({ cli: c.cli });
 	await runSplit("unwatch rev", d);
-	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1"], ["watch", "close", "--link", "rev"]]);
+	assert.deepEqual(c.calls, [["watch", "list", "--source-pane", "w1:p1", "--source-session", file], ["watch", "close", "--link", "rev"]]);
 	assert.deepEqual(log.notify, [["Watch link rev closed. The observer pane w1:p7 stays open.", "info"]]);
 });
 
@@ -440,4 +440,22 @@ test("S10/S3 preserve: an agent or role starting with send is still just a name 
 	const { d, log } = deps();
 	await runSplit("sendmail", d);
 	assert.match(log.notify[0]![0], /^Unknown agent "sendmail"/);
+});
+
+test("S1 followup: a project role's watch: never opens a link by itself in Pi; a bare --watch takes its mode; --watch=<mode> wins", async () => {
+	const { root } = project({ "obs.md": "---\nwatch: every-turn\n---\nObserve the source.\n" });
+	const none = deps({ cwd: root });
+	await runSplit("obs", none.d);
+	assert.equal(none.log.launched[0]!.includes("--watch"), false);
+	assert.deepEqual(none.log.notify, [["Split opened in pane w1:p5 with obs.", "info"]]);
+	const bare = deps({ cwd: root });
+	await runSplit("obs --watch", bare.d);
+	assert.deepEqual(bare.log.launched[0]!.slice(-2), ["--watch", "every-turn"]);
+	const flag = deps({ cwd: root });
+	await runSplit("obs --watch=on-demand", flag.d);
+	assert.deepEqual(flag.log.launched[0]!.slice(-2), ["--watch", "on-demand"]);
+	const plain = project({ "plain.md": "Plain." });
+	const onDemand = deps({ cwd: plain.root });
+	await runSplit("plain --watch", onDemand.d);
+	assert.deepEqual(onDemand.log.launched[0]!.slice(-2), ["--watch", "on-demand"]);
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,10 +23,12 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
 const k = a.slice(0, 2).join(" ");
 const out = {
   "pane layout": { result: { layout: { panes: [{ pane_id: "w1:p1", rect: { width: 200, height: 50 } }] } } },
-  "pane split": { result: { pane: { pane_id: "w1:p7" } } },
+  "pane split": { result: { pane: { pane_id: "w1:p7", terminal_id: "term_7" } } },
   "agent get": { result: { agent: { agent_status: "idle", ...(process.env.FAKE_AGENT ? { agent: process.env.FAKE_AGENT } : {}) } } },
 }[k] || {};
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
+// FAKE_RUN_PANE_RUN: run the typed command to its end before answering, as a pane that is quicker than the caller.
+if (process.env.FAKE_RUN_PANE_RUN && k === "pane run") require("child_process").spawnSync("sh", ["-c", a[3]], { stdio: "inherit", env: { ...process.env, HERDR_PANE_ID: a[2] } });
 process.stdout.write(JSON.stringify(out));
 `,
 	);
@@ -1030,10 +1032,74 @@ test("S1: pick --watch tells the new agent it is watching", async () => {
 	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	const session = piSession(sb.dir);
 	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	// pick runs in the observer pane (w1:p7), whose link `split` opened.
+	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
+	assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.match(run[3]!, /You are watching the source conversation/);
+});
+
+/** A pick in the observer pane w1:p7 with fzf answering `fzf` (a shell snippet) and codex exiting `codexExit`. */
+function pickIn(sb: ReturnType<typeof sandbox>, opts: { fzf?: string; codexExit?: number; watch?: boolean; link?: boolean } = {}) {
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir, { recursive: true });
+	writeFileSync(join(bindir, "fzf"), `#!/bin/sh\ncat >/dev/null\n${opts.fzf ?? "printf '1\\t1. build it\\n'"}\n`, { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), `#!/bin/sh\nexit ${opts.codexExit ?? 0}\n`, { mode: 0o755 });
+	const session = piSession(sb.dir);
+	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
+	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
+	if (opts.link !== false) assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", ...(opts.watch === false ? [] : ["--watch", "on-demand"])], { env, encoding: "utf8" });
+	const closed = () => (existsSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json")) ? JSON.parse(readFileSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json"), "utf8")).closed : undefined);
+	return { res, closed };
+}
+
+test("S9: pick --watch without an open link for its pane (opening it failed) does not tell the new agent it is watching", async () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { link: false });
+	assert.equal(res.status, 0, res.stderr);
+	const run = await until(() => runs(sb)[0]);
+	assert.match(run[3]!, /^\[herdr-split\] This conversation is a split/);
+	assert.doesNotMatch(run[3]!, /watching the source conversation/);
+});
+
+test("S9 preserve: pick without --watch never says it is watching, even when a link exists", async () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { watch: false });
+	assert.equal(res.status, 0, res.stderr);
+	assert.doesNotMatch((await until(() => runs(sb)[0]))[3]!, /watching the source conversation/);
+});
+
+test("S13: cancelling the branch-point picker closes the link; exit 130, nothing is announced to the pane", () => {
+	const sb = sandbox();
+	for (const fzf of ["exit 130", "exit 1", "printf ''"]) {
+		const { res, closed } = pickIn(sb, { fzf });
+		assert.equal(res.status, 130, fzf);
+		assert.equal(res.stdout, "");
+		assert.equal(res.stderr, "herdr-split: split cancelled\n");
+		assert.equal(closed(), true, fzf);
+		rmSync(join(sb.dir, "state"), { recursive: true });
+	}
+	assert.deepEqual(runs(sb), []);
+});
+
+test("S13: an agent that fails to start closes the link; one that ran and exited normally leaves it open", () => {
+	const sb = sandbox();
+	const failed = pickIn(sb, { codexExit: 127 });
+	assert.equal(failed.res.status, 127);
+	assert.equal(failed.closed(), true);
+	rmSync(join(sb.dir, "state"), { recursive: true });
+	const fine = pickIn(sb, { codexExit: 0 });
+	assert.equal(fine.res.status, 0, fine.res.stderr);
+	assert.equal(fine.closed(), false);
+});
+
+test("S13 preserve: cancelling a pick that has no link just exits 130", () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { fzf: "exit 130", link: false, watch: false });
+	assert.deepEqual([res.status, res.stdout, res.stderr], [130, "", "herdr-split: split cancelled\n"]);
 });
 
 /** An open link from this pane to w1:p7 with one finished turn. */
@@ -1205,4 +1271,187 @@ test("agy: pick gives every target the transcript notice path (agy cannot be bra
 	assert.match(run[3]!, /\(agy\)\. Read the transcript at \S+-agy-transcript\.md first/);
 	const transcript = run[3]!.match(/transcript at (\S+) first/)![1]!;
 	assert.match(readFileSync(transcript, "utf8"), /## User\n\nhi there[\s\S]*## Assistant\n\nhello/);
+});
+
+// ---- watch follow-ups S1: a project role's watch: never opens a link by itself ----
+
+const OBS = "---\nwatch: every-turn\n---\nObserve the source.\n";
+const fromTranscriptIn = (sb: ReturnType<typeof sandbox>, cwd: string, args: string) =>
+	spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome(sb, [hi, slashEntry("s1", "u", args)]) }, encoding: "utf8", cwd });
+
+test("S1 followup: launch with a project role that sets watch: opens no link and adds no watching line without --watch", async () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const res = spawnSync(BIN, launchArgs(sb, "--agent", "obs", "--branched", piSession(sb.dir)), { env: sb.env, encoding: "utf8", cwd: root });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	assert.deepEqual(Object.keys(JSON.parse(res.stdout)).sort(), ["agent", "command", "log", "pane", "transcript"]);
+	assert.deepEqual(watchList(sb), []);
+	await until(() => (runs(sb).length === 2 ? true : undefined));
+	assert.doesNotMatch(runs(sb)[1]![3]!, /watching/);
+});
+
+test("S1 followup: --watch=<mode> on launch still opens the link for a project role and wins over its watch:", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const res = spawnSync(BIN, launchArgs(sb, "--agent", "obs", "--branched", piSession(sb.dir), "--watch", "on-demand"), { env: sb.env, encoding: "utf8", cwd: root });
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(JSON.parse(res.stdout).watch, { link: "obs", mode: "on-demand" });
+});
+
+test("S1 followup: Claude /split with a project role opens no link without --watch; a bare --watch takes the role's mode; --watch=<mode> wins", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const none = fromTranscriptIn(sb, root, "obs");
+	assert.equal(none.status, 0, none.stderr);
+	assert.equal(none.stderr, "");
+	assert.equal(none.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose.\n");
+	assert.deepEqual(watchList(sb), []);
+	assert.doesNotMatch(sb.readCalls().find((c) => c[1] === "run")![3]!, /--watch/);
+	const bare = sandbox();
+	const bareRoot = projectWith(bare, { "obs.md": OBS });
+	const r = fromTranscriptIn(bare, bareRoot, "obs --watch");
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose. Watching (every-turn): each finished turn is announced; /split unwatch obs stops it.\n");
+	assert.deepEqual(watchList(bare).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+	assert.match(bare.readCalls().find((c) => c[1] === "run")![3]!, /'--watch' 'every-turn'/);
+	const flag = sandbox();
+	const flagRoot = projectWith(flag, { "obs.md": OBS });
+	assert.equal(fromTranscriptIn(flag, flagRoot, "obs --watch=on-demand").status, 0);
+	assert.deepEqual(watchList(flag).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "on-demand"]]);
+});
+
+test("S1 followup: a bare --watch with a project role that has no watch: is on-demand; a personal role keeps its watch: with no flag", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "plain.md": "Plain." });
+	assert.equal(fromTranscriptIn(sb, root, "plain --watch").status, 0);
+	assert.equal(watchList(sb)[0].mode, "on-demand");
+	const personal = sandbox();
+	mkdirSync(join(personal.dir, "cfg", "herdr-split", "roles"), { recursive: true });
+	writeFileSync(join(personal.dir, "cfg", "herdr-split", "roles", "obs.md"), OBS);
+	const noRepo = join(personal.dir, "empty");
+	mkdirSync(noRepo);
+	assert.equal(fromTranscriptIn(personal, noRepo, "obs").status, 0);
+	assert.deepEqual(watchList(personal).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+});
+
+// ---- watch follow-ups S5: link identity ----
+
+const watchRows = (sb: ReturnType<typeof sandbox>) => JSON.parse(spawnSync(BIN, ["watch", "list", "--source-pane", "w1:p1"], { env: sb.env, encoding: "utf8" }).stdout) as { link: string; sourceSession?: string; observerTerminal?: string }[];
+
+test("S5: launch, Claude and agy splits record the source conversation and the observer terminal", () => {
+	const sb = sandbox();
+	const session = piSession(sb.dir);
+	const res = spawnSync(BIN, ["launch", "--source-kind", "pi", "--session", session, "--cut", "a1", "--source-agent", "gentle-shell", "--agent", "claude", "--name", "pi-rev", "--watch", "on-demand"], { env: sb.env, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(watchRows(sb).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["pi-rev", session, "term_7"]]);
+	const claude = sandbox();
+	assert.equal(fromTranscript(claude, [hi, slashEntry("s1", "u", "gentle --name cl --watch")]).status, 0);
+	assert.deepEqual(watchRows(claude).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["cl", "sid", "term_7"]]);
+	const agy = sandbox();
+	assert.equal(fromAgy(agy, [...agyHi, agyUserStep(2, "/split gentle --name ag --watch")]).status, 0);
+	assert.deepEqual(watchRows(agy).map((l) => [l.link, l.sourceSession, l.observerTerminal]), [["ag", "conv-1", "term_7"]]);
+});
+
+test("S5: /split send and unwatch from Claude only see the links of this conversation", () => {
+	const sb = sandbox();
+	const open = (link: string, session: string) => assert.equal(spawnSync(BIN, ["watch", "open", "--link", link, "--observer", "w1:p8", "--source-pane", "w1:p1", "--source-session", session], { env: sb.env, encoding: "utf8" }).status, 0);
+	open("elsewhere", "other-conversation");
+	const none = fromTranscript(sb, [hi, slashEntry("s1", "u", "unwatch")]);
+	assert.deepEqual([none.status, none.stdout, none.stderr], [1, "", "herdr-split: No watch link is open for this conversation. Start one with /split <agent> --watch.\n"]);
+	const named = fromTranscript(sb, [hi, slashEntry("s1", "u", "send elsewhere")]);
+	assert.deepEqual([named.status, named.stdout, named.stderr], [1, "", 'herdr-split: No open watch link named "elsewhere" for this conversation.\n']);
+	assert.deepEqual(watchRows(sb).map((l) => l.link), ["elsewhere"]);
+	open("mine", "sid");
+	const closed = fromTranscript(sb, [hi, slashEntry("s1", "u", "unwatch")]);
+	assert.deepEqual([closed.status, closed.stdout, closed.stderr], [0, "Watch link mine closed. The observer pane w1:p8 stays open.\n", ""]);
+	assert.deepEqual(watchRows(sb).map((l) => l.link), ["elsewhere"]);
+});
+
+test("S11: concurrent watched launches with the same --name all get a link, the first one the bare name", async () => {
+	const sb = sandbox();
+	const launches = Array.from({ length: 8 }, () => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+		const c = spawn(BIN, launchArgs(sb, "--agent", "claude", "--name", "rev", "--watch", "on-demand"), { env: sb.env, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		c.stdout.on("data", (d) => (out += d));
+		c.stderr.on("data", (d) => (err += d));
+		c.on("close", (code) => resolve({ code, out, err }));
+	}));
+	const results = await Promise.all(launches);
+	for (const r of results) {
+		assert.equal(r.code, 0, r.err);
+		assert.equal(r.err, "");
+		assert.ok(JSON.parse(r.out).watch, r.out);
+	}
+	const links = results.map((r) => JSON.parse(r.out).watch.link as string);
+	assert.equal(new Set(links).size, 8);
+	assert.equal(links.filter((l) => l === "rev").length, 1);
+	for (const l of links) assert.match(l, /^rev(-[0-9a-f]{4})?$/);
+	assert.equal(watchList(sb).length, 8);
+});
+
+test("S14: /split unwatch from Claude and a cancelled pick delete the link's turns and pending notes", () => {
+	const sb = sandbox();
+	openLinkFor(sb, "rev");
+	const dir = join(sb.dir, "state", "herdr-split", "watch", "rev");
+	assert.equal(spawnSync(BIN, ["note", "--link", "rev", "--from", "critic", "--text", "pending"], { env: sb.env, encoding: "utf8" }).status, 0);
+	assert.equal(existsSync(join(dir, "turns.jsonl")), true);
+	const res = fromTranscript(sb, [slashEntry("s1", null, "unwatch rev")]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(existsSync(join(dir, "turns.jsonl")), false);
+	assert.deepEqual(readdirSync(join(dir, "notes")), []);
+	rmSync(join(sb.dir, "state"), { recursive: true });
+	const sb2 = sandbox();
+	const { res: pick } = pickIn(sb2, { fzf: "exit 130" });
+	assert.equal(pick.status, 130);
+	assert.equal(spawnSync(BIN, ["watch", "forward", "--link", "rev"], { env: sb2.env, input: "{}", encoding: "utf8" }).status, 0);
+	assert.equal(existsSync(join(sb2.dir, "state", "herdr-split", "watch", "rev", "turns.jsonl")), false);
+});
+
+/** Session files for a Claude split of one prompt, plus a bin dir with an fzf that answers `fzf` and a codex that exits 0. */
+function splitWatchEnv(sb: ReturnType<typeof sandbox>, fzf: string) {
+	const claude = join(sb.dir, "claude");
+	mkdirSync(join(claude, "projects", "-repo"), { recursive: true });
+	writeFileSync(join(claude, "projects", "-repo", "sid.jsonl"), jsonl([{ type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: sb.dir, message: { role: "user", content: "hi" } }, { type: "assistant", uuid: "a", parentUuid: "u", sessionId: "sid", message: { role: "assistant", content: "yo" } }]));
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir, { recursive: true });
+	writeFileSync(join(bindir, "fzf"), `#!/bin/sh\ncat >/dev/null\n${fzf}\n`, { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	return { ...sb.env, CLAUDE_CONFIG_DIR: claude, PATH: `${bindir}:${process.env.PATH}` };
+}
+const linkRecord = (sb: ReturnType<typeof sandbox>, link: string) => JSON.parse(readFileSync(join(sb.dir, "state", "herdr-split", "watch", link, "link.json"), "utf8"));
+
+test("S23: split reserves the link before the pane and passes its id to pick; the record names the observer", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
+	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--watch' 'on-demand' '--link' 'rev'$/);
+	const l = linkRecord(sb, "rev");
+	assert.deepEqual([l.observer, l.observerTerminal, l.source, l.mode, l.closed], ["w1:p7", "term_7", "w1:p1", "on-demand", false]);
+	assert.deepEqual(watchList(sb).map((x: { link: string }) => x.link), ["rev"]);
+});
+
+test("S23: a pick that is cancelled before split has bound the link still closes it (the id comes on its command line)", () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "exit 130");
+	// The stub runs the pick to its end inside `pane run`, so the pick ends before split goes on.
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	const l = linkRecord(sb, "rev");
+	assert.deepEqual([l.closed, l.observer], [true, "w1:p7"]);
+	assert.deepEqual(watchList(sb), []);
+	assert.equal(existsSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "turns.jsonl")), false);
+});
+
+test("S23: a pick that starts its agent after split bound the link says it is watching; the link stays open", async () => {
+	const sb = sandbox();
+	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(linkRecord(sb, "rev").closed, false);
+	const run = await until(() => runs(sb).find((c) => c[3]!.startsWith("[herdr-split]")));
+	assert.match(run[3]!, /You are watching the source conversation/);
 });
