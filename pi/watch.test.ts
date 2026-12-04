@@ -128,3 +128,17 @@ test("S5: the adapter lists the links of this pane for its own session file; ano
 		else process.env.XDG_STATE_HOME = before;
 	}
 });
+
+test("S8: when the final assistant message has no text the turn is forwarded with an empty reply, never an earlier intermediate text", async () => {
+	const { handlers, calls } = setup({ links: [{ link: "rev" }] });
+	const branch = [entry("user", "build"), entry("assistant", "let me look first"), entry("toolResult", "x"), entry("assistant", [{ type: "toolCall", name: "bash" }]), entry("toolResult", "y"), entry("assistant", [{ type: "thinking", thinking: "..." }])];
+	await handlers.agent_settled!({ aborted: false }, ctx(branch));
+	assert.deepEqual(calls.map((c) => c.args), [["watch", "forward", "--link", "rev"]]);
+	assert.deepEqual(JSON.parse(calls[0]!.input!), { source: "pi", prompt: "build", reply: "" });
+});
+
+test("S8 preserve: the final assistant text is the reply even when an earlier assistant message had text too", async () => {
+	const { handlers, calls } = setup({ links: [{ link: "rev" }] });
+	await handlers.agent_settled!({ aborted: false }, ctx([entry("user", "q"), entry("assistant", "first"), entry("toolResult", "x"), entry("assistant", "final")]));
+	assert.equal(JSON.parse(calls[0]!.input!).reply, "final");
+});

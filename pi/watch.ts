@@ -38,14 +38,22 @@ function text(content: unknown): string {
 		.join("\n");
 }
 
-/** The last user prompt and the final assistant text after it. */
+/**
+ * The last user prompt and the final assistant text after it. The reply is the text of the last assistant message only:
+ * when that message has no text (it ended on a tool call, or only thought) the turn is still forwarded, with an empty
+ * reply, rather than passing an earlier intermediate message off as the answer.
+ */
 export function lastTurn(branch: unknown[]): { prompt: string; reply: string } {
 	let prompt = "";
 	let reply = "";
+	let final = false;
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const e = branch[i] as { type?: string; message?: { role?: string; content?: unknown } };
 		if (e?.type !== "message" || !e.message) continue;
-		if (!reply && e.message.role === "assistant") reply = text(e.message.content);
+		if (!final && e.message.role === "assistant") {
+			final = true;
+			reply = text(e.message.content);
+		}
 		if (e.message.role === "user") {
 			prompt = text(e.message.content);
 			break;
