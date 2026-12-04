@@ -1206,3 +1206,65 @@ test("agy: pick gives every target the transcript notice path (agy cannot be bra
 	const transcript = run[3]!.match(/transcript at (\S+) first/)![1]!;
 	assert.match(readFileSync(transcript, "utf8"), /## User\n\nhi there[\s\S]*## Assistant\n\nhello/);
 });
+
+// ---- watch follow-ups S1: a project role's watch: never opens a link by itself ----
+
+const OBS = "---\nwatch: every-turn\n---\nObserve the source.\n";
+const fromTranscriptIn = (sb: ReturnType<typeof sandbox>, cwd: string, args: string) =>
+	spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome(sb, [hi, slashEntry("s1", "u", args)]) }, encoding: "utf8", cwd });
+
+test("S1 followup: launch with a project role that sets watch: opens no link and adds no watching line without --watch", async () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const res = spawnSync(BIN, launchArgs(sb, "--agent", "obs", "--branched", piSession(sb.dir)), { env: sb.env, encoding: "utf8", cwd: root });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	assert.deepEqual(Object.keys(JSON.parse(res.stdout)).sort(), ["agent", "command", "log", "pane", "transcript"]);
+	assert.deepEqual(watchList(sb), []);
+	await until(() => (runs(sb).length === 2 ? true : undefined));
+	assert.doesNotMatch(runs(sb)[1]![3]!, /watching/);
+});
+
+test("S1 followup: --watch=<mode> on launch still opens the link for a project role and wins over its watch:", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const res = spawnSync(BIN, launchArgs(sb, "--agent", "obs", "--branched", piSession(sb.dir), "--watch", "on-demand"), { env: sb.env, encoding: "utf8", cwd: root });
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(JSON.parse(res.stdout).watch, { link: "obs", mode: "on-demand" });
+});
+
+test("S1 followup: Claude /split with a project role opens no link without --watch; a bare --watch takes the role's mode; --watch=<mode> wins", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "obs.md": OBS });
+	const none = fromTranscriptIn(sb, root, "obs");
+	assert.equal(none.status, 0, none.stderr);
+	assert.equal(none.stderr, "");
+	assert.equal(none.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose.\n");
+	assert.deepEqual(watchList(sb), []);
+	assert.doesNotMatch(sb.readCalls().find((c) => c[1] === "run")![3]!, /--watch/);
+	const bare = sandbox();
+	const bareRoot = projectWith(bare, { "obs.md": OBS });
+	const r = fromTranscriptIn(bare, bareRoot, "obs --watch");
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose. Watching (every-turn): each finished turn is announced; /split unwatch obs stops it.\n");
+	assert.deepEqual(watchList(bare).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+	assert.match(bare.readCalls().find((c) => c[1] === "run")![3]!, /'--watch' 'every-turn'/);
+	const flag = sandbox();
+	const flagRoot = projectWith(flag, { "obs.md": OBS });
+	assert.equal(fromTranscriptIn(flag, flagRoot, "obs --watch=on-demand").status, 0);
+	assert.deepEqual(watchList(flag).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "on-demand"]]);
+});
+
+test("S1 followup: a bare --watch with a project role that has no watch: is on-demand; a personal role keeps its watch: with no flag", () => {
+	const sb = sandbox();
+	const root = projectWith(sb, { "plain.md": "Plain." });
+	assert.equal(fromTranscriptIn(sb, root, "plain --watch").status, 0);
+	assert.equal(watchList(sb)[0].mode, "on-demand");
+	const personal = sandbox();
+	mkdirSync(join(personal.dir, "cfg", "herdr-split", "roles"), { recursive: true });
+	writeFileSync(join(personal.dir, "cfg", "herdr-split", "roles", "obs.md"), OBS);
+	const noRepo = join(personal.dir, "empty");
+	mkdirSync(noRepo);
+	assert.equal(fromTranscriptIn(personal, noRepo, "obs").status, 0);
+	assert.deepEqual(watchList(personal).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
+});

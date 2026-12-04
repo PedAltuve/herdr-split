@@ -14,7 +14,7 @@ import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { helpJson, helpText, slashUsage, usageLine } from "./help.ts";
 import { addNote, announce, closeLink, drain, forward, listOpen, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
 import { agyUserText, isSplitInvocation, lastSplitArgs, readSession, type SourceKind } from "./sessions.ts";
-import { checkName, loadRoles, resolveTarget, sourceAgentFor, type Role } from "./roles.ts";
+import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
 import {
 	listAgents,
 	openSplitPane,
@@ -132,7 +132,7 @@ export const OPTIONS = {
 } as const;
 
 type Parsed = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>["values"];
-type Values = Omit<Parsed, "name" | "role"> & { name?: string; role?: string };
+type Values = Omit<Parsed, "name" | "role"> & { name?: string; role?: string; /** `--watch` typed without a mode (from the /split text). */ bareWatch?: boolean };
 
 /** --name and --role take one value; repeating them is a usage error rather than "last wins". */
 function single(values: Parsed): Values {
@@ -181,11 +181,11 @@ function spawnNotify(pane: string, notice: string, name?: string): string {
 	return log;
 }
 
-/** The mode a split watches in: the --watch flag wins over the role's `watch:`; undefined means no watch. */
+/** The mode a split watches in (see resolveWatch): the --watch flag wins over the role's `watch:`; a project role's `watch:` needs a --watch; undefined means no watch. */
 function watchMode(values: Values, role: Role | undefined): Mode | undefined {
 	const flag = values.watch;
 	if (flag !== undefined && flag !== "on-demand" && flag !== "every-turn") throw new UsageError(`--watch must be on-demand or every-turn, got "${flag}"`);
-	return flag ?? role?.watch;
+	return resolveWatch(flag, values.bareWatch === true, role);
 }
 
 /** Link id for a watched split: its name when free, else the name plus a suffix; unnamed splits get a generated id. */
@@ -268,7 +268,7 @@ function argsFromTranscript(values: Values, kind: SourceKind, file: string): Val
 	try {
 		const parsed = parseSplitCommand(args, agents, roles);
 		if (!parsed.agent) throw new UsageError("An agent or role is required");
-		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt, watch: parsed.watch };
+		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt, watch: parsed.watch, bareWatch: parsed.bare === true };
 		target(next);
 		return next;
 	} catch (error) {

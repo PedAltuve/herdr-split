@@ -8,13 +8,17 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readd
 import { dirname, join } from "node:path";
 import { listAgents, readConfigObject, RESERVED_NAMES, RESERVED_NOTE, UsageError, type Agent } from "./split.ts";
 
+export type Mode = "on-demand" | "every-turn";
+
 export interface Role {
 	name: string;
 	/** Agent the role splits into; without it the split uses the source conversation's agent. */
 	agent?: string;
 	prompt: string;
-	/** When the split announces the source's turns to itself; the `--watch` flag wins over it. */
-	watch?: "on-demand" | "every-turn";
+	/** When the split announces the source's turns to itself; the `--watch` flag wins over it. A project role's `watch:` only applies with an explicit `--watch`. */
+	watch?: Mode;
+	/** Read from `<git root>/.herdr-split/roles/`, which comes with the repository (someone else's): it never opens a link by itself. */
+	project?: true;
 	/** "built-in", or the file the role was read from. */
 	source: string;
 }
@@ -233,7 +237,7 @@ export function loadRoles(
 		for (const { name, ...role } of project.roles) {
 			const holder = Object.hasOwn(roles, name) ? roles[name]!.source : claimed.get(name);
 			if (holder) skipped.push({ name, source: role.source, reason: `${REPLACE_REASON} "${name}" role from ${holder}` });
-			else roles[name] = role;
+			else roles[name] = { ...role, project: true };
 		}
 		skipped.push(...project.skipped);
 	}
@@ -244,6 +248,17 @@ export function loadRoles(
 		skipped: skipped.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
 		unread,
 	};
+}
+
+/**
+ * The mode a split watches in, or undefined for no link. `flag` is the `--watch=<mode>` given; `bare` is a `--watch` with no mode.
+ * A mode given wins. Without `--watch`, only a personal (or roles.json) role's `watch:` opens a link; a project role's never does.
+ * A bare `--watch` takes a project role's `watch:`, else on-demand.
+ */
+export function resolveWatch(flag: Mode | undefined, bare: boolean, role: Role | undefined): Mode | undefined {
+	if (flag !== undefined && !bare) return flag;
+	if (bare) return role?.project && role.watch ? role.watch : "on-demand";
+	return role && !role.project ? role.watch : undefined;
 }
 
 /** The usable roles (see loadRoles); skipped role files are left out. */

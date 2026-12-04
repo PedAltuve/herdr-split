@@ -441,3 +441,21 @@ test("S10/S3 preserve: an agent or role starting with send is still just a name 
 	await runSplit("sendmail", d);
 	assert.match(log.notify[0]![0], /^Unknown agent "sendmail"/);
 });
+
+test("S1 followup: a project role's watch: never opens a link by itself in Pi; a bare --watch takes its mode; --watch=<mode> wins", async () => {
+	const { root } = project({ "obs.md": "---\nwatch: every-turn\n---\nObserve the source.\n" });
+	const none = deps({ cwd: root });
+	await runSplit("obs", none.d);
+	assert.equal(none.log.launched[0]!.includes("--watch"), false);
+	assert.deepEqual(none.log.notify, [["Split opened in pane w1:p5 with obs.", "info"]]);
+	const bare = deps({ cwd: root });
+	await runSplit("obs --watch", bare.d);
+	assert.deepEqual(bare.log.launched[0]!.slice(-2), ["--watch", "every-turn"]);
+	const flag = deps({ cwd: root });
+	await runSplit("obs --watch=on-demand", flag.d);
+	assert.deepEqual(flag.log.launched[0]!.slice(-2), ["--watch", "on-demand"]);
+	const plain = project({ "plain.md": "Plain." });
+	const onDemand = deps({ cwd: plain.root });
+	await runSplit("plain --watch", onDemand.d);
+	assert.deepEqual(onDemand.log.launched[0]!.slice(-2), ["--watch", "on-demand"]);
+});

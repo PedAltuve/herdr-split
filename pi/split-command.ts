@@ -2,7 +2,7 @@
 import { parseSplitCommand } from "../core/command.ts";
 import { readSession } from "../core/sessions.ts";
 import { slashUsage } from "../core/help.ts";
-import { checkName, listRoles, loadRoles, resolveTarget, type Role } from "../core/roles.ts";
+import { checkName, listRoles, loadRoles, resolveTarget, resolveWatch, type Role } from "../core/roles.ts";
 import { listAgents, type Agent } from "../core/split.ts";
 
 /**
@@ -193,7 +193,7 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		const launchArgs = ["launch", "--agent", first, ...(parsed.role ? ["--role", parsed.role] : []), "--source-kind", "pi", "--session", deps.sessionFile, "--cut", turn.cutId];
 		if (piFormat) launchArgs.push("--branched", deps.branch(deps.sessionFile, turn.cutId));
 		if (parsed.name) launchArgs.push("--name", parsed.name);
-		if (parsed.watch) launchArgs.push("--watch", parsed.watch);
+		if (parsed.watch) launchArgs.push("--watch", resolveWatch(parsed.watch, parsed.bare === true, resolved.role)!);
 		if (parsed.prompt) launchArgs.push("--prompt", parsed.prompt);
 		const { pane, agent, watch, watchError } = await deps.launch(launchArgs);
 		const opened = `Split opened in pane ${pane} with ${agent ?? resolved.agent?.name ?? parsed.role ?? first}`;
