@@ -34,6 +34,7 @@ if (process.env.FAKE_PANE_RUN_UNTIL && k === "pane run") {
   require("child_process").spawn("sh", ["-c", a[3]], { detached: true, stdio: "ignore", env: { ...process.env, HERDR_PANE_ID: a[2] } }).unref();
   const end = Date.now() + 10000;
   while (!fs.existsSync(process.env.FAKE_PANE_RUN_UNTIL) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  if (!fs.existsSync(process.env.FAKE_PANE_RUN_UNTIL)) { process.stderr.write("stub: the pane command never reached " + process.env.FAKE_PANE_RUN_UNTIL); process.exit(1); }
 }
 // FAKE_BLOCK_BIND=<link dir>: on pane split, put a directory where the caller's next link record write goes, so that write fails.
 if (process.env.FAKE_BLOCK_BIND && k === "pane split") fs.mkdirSync(require("path").join(process.env.FAKE_BLOCK_BIND, "link.json." + process.ppid + ".tmp"));

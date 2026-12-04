@@ -131,11 +131,16 @@ function createExclusive(file: string, content: string): void {
 	try {
 		writeFileSync(fd, content);
 	} catch (e) {
-		rmSync(file, { force: true });
+		// The write's own error is the one reported: a failing cleanup must not replace it.
+		try {
+			closeSync(fd);
+		} catch {}
+		try {
+			rmSync(file, { force: true });
+		} catch {}
 		throw e;
-	} finally {
-		closeSync(fd);
 	}
+	closeSync(fd);
 }
 
 /**

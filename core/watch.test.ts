@@ -685,7 +685,8 @@ test("#24 S3: when the token write of the guard (or the lock) fails, the descrip
 	const before = process.env.XDG_STATE_HOME;
 	process.env.XDG_STATE_HOME = join(sb.dir, "state");
 	const dir = join(sb.root, "full");
-	const fds = () => readdirSync("/proc/self/fd").length;
+	// Open descriptors, where procfs shows them (Linux); elsewhere only the file cleanup and the errors are checked.
+	const fds = () => (existsSync("/proc/self/fd") ? readdirSync("/proc/self/fd").length : 0);
 	const real = fs.writeFileSync;
 	// Fail the n-th write to a descriptor (the token writes; every other write goes through a path), as a full disk would.
 	const failFdWrite = (n: number) => {
