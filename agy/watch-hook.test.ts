@@ -278,3 +278,61 @@ test("S22/agy: a user step with another or no source stays the user's prompt; a 
 	hook(sb, "stop", { transcriptPath: transcript(sb, [step(0, "typed"), step(1, "injected", "SYSTEM_SDK"), model(2, "r3")]) });
 	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["typed", "r1"], ["no source", "r2"], ["typed", "r3"]]);
 });
+
+// ---- watch follow-ups S25: lag detection compares normalised text, covers the notes path, and every stop failure says so ----
+
+const NOT_FORWARDED = "the turn was not forwarded\n";
+
+test("S25: harmless whitespace differences between lastUserInput and the transcript never drop a turn", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const file = transcript(sb, [user(0, "build  it\nnow"), model(1, "built")]);
+	for (const typed of ["build it now", "  build  it\r\nnow \n", "<USER_REQUEST>\nbuild it\tnow\n</USER_REQUEST>\n\n"]) {
+		const r = hook(sb, "stop", { lastUserInput: typed, transcriptPath: file });
+		assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}", ""], JSON.stringify(typed));
+	}
+	// the turn carries the transcript's own text of the prompt
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), Array(3).fill(["build  it\nnow", "built"]));
+});
+
+test("S25: a transcript that lags is detected on the notes path too: no new user step since the last forwarded turn forwards nothing", () => {
+	const sb = sandbox();
+	openFor(sb, "rev", "conv1");
+	const stop = (rows: unknown[], extra: Record<string, unknown> = {}) => hook(sb, "stop", { conversationId: "conv1", transcriptPath: transcript(sb, rows), ...extra });
+	const first = stop([user(0, "q1"), model(1, "r1")]);
+	assert.deepEqual([first.status, first.stdout, first.stderr], [0, "{}", ""]);
+	// the next turn's user step is not in the transcript yet: it still ends with step 0
+	const lagging = stop([user(0, "q1"), model(1, "r1")]);
+	assert.deepEqual([lagging.status, lagging.stdout], [0, "{}"]);
+	assert.equal(lagging.stderr, "herdr-split: watch-hook: the transcript has no new user step since the last forwarded turn (it lags); the turn was not forwarded\n");
+	assert.deepEqual(turns(sb, "rev").map((t) => t.seq), [1]);
+	// caught up
+	assert.equal(stop([user(0, "q1"), model(1, "r1"), user(2, "q2"), model(3, "r2")]).stderr, "");
+	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["q1", "r1"], ["q2", "r2"]]);
+	// the same words typed again are a new step, not a repeat; a lagging transcript with the old step is not
+	assert.equal(stop([user(0, "q1"), model(1, "r1"), user(2, "q2"), model(3, "r2"), user(4, "q2"), model(5, "r3")], { lastUserInput: "q2" }).stderr, "");
+	const repeat = stop([user(0, "q1"), model(1, "r1"), user(2, "q2"), model(3, "r2"), user(4, "q2"), model(5, "r3")], { lastUserInput: "q2" });
+	assert.match(repeat.stderr, /\(it lags\); the turn was not forwarded\n$/);
+	assert.deepEqual(turns(sb, "rev").map((t) => t.reply), ["r1", "r2", "r3"]);
+});
+
+test("S25: every stop failure line ends with the turn was not forwarded, the notes path and bad input included", () => {
+	const sb = sandbox();
+	open(sb, "rev");
+	const cases: [Parameters<typeof hook>[2], RegExp][] = [
+		[{ transcriptPath: join(sb.dir, "missing.jsonl") }, /^herdr-split: watch-hook: cannot read the transcript: .+; the turn was not forwarded\n$/],
+		[{}, /^herdr-split: watch-hook: the hook input has no transcriptPath; the turn was not forwarded\n$/],
+		["not json", /^herdr-split: watch-hook: cannot read the hook input: .+; the turn was not forwarded\n$/],
+		["[1]", /^herdr-split: watch-hook: cannot read the hook input: expected a JSON object; the turn was not forwarded\n$/],
+	];
+	for (const [input, pattern] of cases) {
+		const r = hook(sb, "stop", input);
+		assert.deepEqual([r.status, r.stdout], [0, "{}"], JSON.stringify(input));
+		assert.match(r.stderr, pattern, JSON.stringify(input));
+	}
+	assert.equal(existsSync(join(sb.link, "rev", "turns.jsonl")), false);
+	// pre keeps its own lines
+	const pre = hook(sb, "pre", "not json");
+	assert.match(pre.stderr, /^herdr-split: watch-hook: cannot read the hook input: .+\n$/);
+	assert.doesNotMatch(pre.stderr, new RegExp(NOT_FORWARDED));
+});

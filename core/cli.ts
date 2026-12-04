@@ -547,17 +547,19 @@ function agyTranscript(input: { transcriptPath?: unknown }): PathEntry[] {
 	}
 }
 
-/**
- * The prompt of the turn an agy hook runs in: `lastUserInput` (plain), else the last user step of the transcript.
- * After `pre` injected notes as a user step, `lastUserInput` is that injected text, so the transcript's last step the
- * user typed wins then.
- */
-function agyPrompt(input: { lastUserInput?: unknown; transcriptPath?: unknown }): string {
-	const typed = () => agyTranscript(input).findLast((e) => e.role === "user")?.text ?? "";
-	if (typeof input.lastUserInput !== "string") return typed();
-	const last = agyUserText(input.lastUserInput);
-	return last.startsWith(NOTES_HEADER) ? typed() : last;
+/** Text compared for lag detection: the same unwrap on both sides, whitespace trimmed and collapsed. */
+function normalized(text: string): string {
+	return agyUserText(text).replace(/\s+/g, " ").trim();
 }
+
+/** What the user typed according to the hook, or undefined when it must come from the transcript (absent, or the notes `pre` injected). */
+function agyTyped(input: { lastUserInput?: unknown }): string | undefined {
+	if (typeof input.lastUserInput !== "string") return undefined;
+	const last = agyUserText(input.lastUserInput);
+	return last.startsWith(NOTES_HEADER) ? undefined : last;
+}
+
+const NOT_FORWARDED = "the turn was not forwarded";
 
 /**
  * Internal `watch-hook agy pre|stop`: agy's PreInvocation / Stop hooks (hook JSON on stdin; stdout must be JSON).
@@ -584,7 +586,7 @@ async function agyHook(event: string | undefined): Promise<number> {
 		const mine = listOpen(pane!, typeof input.conversationId === "string" ? input.conversationId : "");
 		if (!mine.length) return finish(out);
 		if (event === "pre") {
-			if (input.invocationNum !== 0 || isSplitInvocation(agyPrompt(input))) return finish(out);
+			if (input.invocationNum !== 0 || isSplitInvocation(agyTyped(input) ?? (agyTranscript(input).findLast((e) => e.role === "user")?.text ?? ""))) return finish(out);
 			const problems: string[] = [];
 			let notes = "";
 			for (const { link } of mine) {
@@ -599,30 +601,36 @@ async function agyHook(event: string | undefined): Promise<number> {
 			return finish(out);
 		}
 		const problems: string[] = [];
-		const prompt = agyPrompt(input);
-		if (isSplitInvocation(prompt)) return finish(out);
-		// Never forward an empty reply from an unreadable transcript, nor pair this prompt with the previous turn's reply
-		// when the transcript lags: its last user step must be this prompt.
-		let path: PathEntry[];
-		try {
-			path = agyTranscript(input);
-		} catch (e) {
-			throw new Error(`${(e as Error).message}; the turn was not forwarded`);
-		}
+		const typed = agyTyped(input);
+		if (typed !== undefined && isSplitInvocation(typed)) return finish(out);
+		// Never forward an empty reply from an unreadable transcript, nor pair a prompt with a lagging transcript's previous reply:
+		// the transcript's last user step must be the hook's prompt (compared as normalised text), and, with the prompt taken from
+		// the transcript, it must come after the last turn forwarded.
+		const path = agyTranscript(input);
 		const at = path.findLastIndex((e) => e.role === "user");
-		if (at < 0 || path[at]!.text !== prompt) throw new Error("the transcript does not end with this prompt yet (it lags); the turn was not forwarded");
+		if (at < 0) throw new Error("the transcript has no user step yet (it lags)");
+		const prompt = path[at]!.text;
+		if (typed !== undefined && normalized(typed) !== normalized(prompt)) throw new Error("the transcript does not end with this prompt yet (it lags)");
+		if (isSplitInvocation(prompt)) return finish(out);
 		const reply = path.slice(at + 1).findLast((e) => e.role === "assistant" && e.text.trim())?.text ?? "";
+		const step = Number(path[at]!.id);
+		let lagging = false;
 		for (const { link } of mine) {
 			try {
-				const done = forward(link, { source: "agy", prompt, reply });
-				if (done?.announce) spawnAnnounce(link);
+				const done = forward(link, { source: "agy", prompt, reply }, Number.isInteger(step) ? { agyStep: step } : {});
+				if (done?.lagging) lagging = true;
+				else if (done?.announce) spawnAnnounce(link);
 			} catch (e) {
 				problems.push(`link ${link}: ${(e as Error).message}`);
 			}
 		}
+		if (lagging) problems.unshift("the transcript has no new user step since the last forwarded turn (it lags)");
 		if (problems.length) throw new Error([...new Set(problems)].join("; "));
 	} catch (e) {
-		console.error(`herdr-split: watch-hook: ${((e as Error).message || String(e)).replace(/\s+/g, " ")}`);
+		let message = ((e as Error).message || String(e)).replace(/\s+/g, " ");
+		// Every stop failure says the turn is lost, so a reader of the log never wonders.
+		if (event === "stop" && !message.endsWith(NOT_FORWARDED)) message += `; ${NOT_FORWARDED}`;
+		console.error(`herdr-split: watch-hook: ${message}`);
 	}
 	return finish(out);
 }

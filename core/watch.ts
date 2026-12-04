@@ -40,6 +40,8 @@ export interface Link {
 	sourceSession?: string;
 	/** `terminal_id` of the observer pane at open: a pane id reused by another terminal is not the observer. */
 	observerTerminal?: string;
+	/** Step index of the agy user step of the last forwarded turn: a stop whose transcript has no later user step is lagging. Only kept for links with a recorded conversation. */
+	agyStep?: number;
 	/** Last turn seq written. */
 	seq: number;
 	/** Last turn seq announced to the observer. */
@@ -391,14 +393,20 @@ export function listOpen(source?: string, session?: string): { link: string; nam
 export interface Forwarded {
 	seq: number;
 	announce: boolean;
+	/** Nothing was written: the turn's agy user step is not newer than the last forwarded one. */
+	lagging?: boolean;
 }
 
 /** Append a finished source turn. `announce` is true when the link wants it announced (every-turn); an unknown or closed link is a no-op. */
-export function forward(link: string, turn: { source?: unknown; prompt?: unknown; reply?: unknown }): Forwarded | undefined {
+export function forward(link: string, turn: { source?: unknown; prompt?: unknown; reply?: unknown }, opts: { agyStep?: number } = {}): Forwarded | undefined {
 	const dir = linkDir(link);
 	return withLock(dir, () => {
 		const l = readLink(dir);
 		if (l.closed) return undefined;
+		if (opts.agyStep !== undefined && l.sourceSession !== undefined) {
+			if (l.agyStep !== undefined && opts.agyStep <= l.agyStep) return { seq: l.seq, announce: false, lagging: true };
+			l.agyStep = opts.agyStep;
+		}
 		l.seq += 1;
 		const row = { seq: l.seq, at: new Date().toISOString(), source: clip(turn.source, 200), prompt: clip(turn.prompt), reply: clip(turn.reply) };
 		appendFileSync(join(dir, "turns.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 });
