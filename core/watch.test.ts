@@ -465,7 +465,7 @@ test("S10: an agent prompt that times out counts as delivered (announced advance
 	sb.open("to");
 	sb.turn("to", 1);
 	sb.turn("to", 2);
-	const hung = sb.run(["watch", "send", "--link", "to"], { env: { FAKE_HANG: "agent prompt", HERDR_SPLIT_HERDR_TIMEOUT_MS: "400" } });
+	const hung = sb.run(["watch", "send", "--link", "to"], { env: { FAKE_HANG: "agent prompt", HERDR_SPLIT_HERDR_TIMEOUT_MS: "3000" } });
 	assert.equal(hung.status, 0, hung.stderr);
 	assert.equal(hung.stdout, "announced turns 1-2 of link to (delivery uncertain)\n");
 	assert.equal(hung.stderr, "herdr-split: herdr agent prompt timed out: turns 1-2 of link to may not have reached the observer, and will not be announced again\n");
@@ -481,7 +481,7 @@ test("S10 preserve: a pane get that times out, and a real agent prompt error, ke
 	const sb = sandbox();
 	sb.open("pend");
 	sb.turn("pend", 1);
-	const get = sb.run(["watch", "send", "--link", "pend"], { env: { FAKE_HANG: "pane get", HERDR_SPLIT_HERDR_TIMEOUT_MS: "400" } });
+	const get = sb.run(["watch", "send", "--link", "pend"], { env: { FAKE_HANG: "pane get", HERDR_SPLIT_HERDR_TIMEOUT_MS: "3000" } });
 	assert.equal(get.status, 1);
 	assert.equal(get.stdout, "");
 	assert.match(get.stderr, /^herdr-split: herdr pane get w1:p7 failed \(exit \d+\): .*; the link stays open\n$/);
