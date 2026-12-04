@@ -66,7 +66,11 @@ hook_bin_path() {
 claude_hooks() {
 	settings="$HOME/.claude/settings.json"
 	if ! command -v node >/dev/null 2>&1; then
-		[ "$mode" = install ] && echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
+		if [ "$mode" = install ]; then
+			echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
+		elif [ -e "$settings" ]; then
+			echo "warning: node not found on PATH; Claude Code watch hooks left in place in $settings" >&2
+		fi
 		return 0
 	fi
 	hook_bin=$(hook_bin_path)
@@ -74,7 +78,9 @@ claude_hooks() {
 const fs = require("fs");
 const [mode, file, bin] = process.argv.slice(1);
 const quote = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
-const ours = /herdr-split\x27? watch-hook claude (prompt|stop)$/;
+// Ours is exactly what this script writes: the single-quoted absolute path of a herdr-split, then the subcommand of that event.
+// Anything else around the same subcommand (env prefix, wrapper, double quotes, another binary, extra words) is the user\x27s own.
+const ours = (event, command) => new RegExp("^\x27/(?:[^\x27]|\x27\\\\\x27\x27)*/herdr-split\x27 watch-hook claude " + (event === "Stop" ? "stop" : "prompt") + "$").test(command);
 const want = {
 	UserPromptSubmit: { command: quote(bin) + " watch-hook claude prompt" },
 	Stop: { command: quote(bin) + " watch-hook claude stop" },
@@ -97,7 +103,7 @@ for (const event of Object.keys(want)) {
 	const groups = cfg.hooks?.[event];
 	if (groups !== undefined && (!Array.isArray(groups) || groups.some((g) => g === null || typeof g !== "object" || (g.hooks !== undefined && !Array.isArray(g.hooks))))) skip("has an unexpected \"" + event + "\" hook list");
 }
-const isOurs = (h) => h && typeof h === "object" && typeof h.command === "string" && ours.test(h.command);
+const isOurs = (event, h) => h && typeof h === "object" && typeof h.command === "string" && ours(event, h.command);
 let removed = 0;
 for (const event of Object.keys(want)) {
 	const groups = cfg.hooks?.[event] ?? [];
@@ -108,7 +114,7 @@ for (const event of Object.keys(want)) {
 		let touched = false;
 		// Install keeps the first entry of ours (updated in place) and drops duplicates; uninstall drops all of them.
 		group.hooks = group.hooks.filter((h) => {
-			if (!isOurs(h)) return true;
+			if (!isOurs(event, h)) return true;
 			if (mode === "install" && !kept) {
 				kept = true;
 				h.command = want[event].command;
@@ -130,7 +136,8 @@ for (const event of Object.keys(want)) {
 }
 if (mode === "uninstall" && removed > 0 && cfg.hooks && Object.keys(cfg.hooks).length === 0) delete cfg.hooks;
 if (mode === "uninstall" && removed === 0) process.exit(0);
-const indent = text === null ? 2 : /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2;
+// A single-line file stays single-line; an indented one keeps its indentation.
+const indent = text === null ? 2 : /\n/.test(text.replace(/\n$/, "")) ? /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2 : undefined;
 const out = JSON.stringify(cfg, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
 if (out !== text) {
 	// Write through a symlinked settings.json (dotfile managers) instead of replacing the link.
@@ -152,7 +159,11 @@ fi
 agy_hooks() {
 	hooks_file="$HOME/.gemini/config/hooks.json"
 	if ! command -v node >/dev/null 2>&1; then
-		[ "$mode" = install ] && echo "warning: node not found on PATH; agy watch hooks not installed" >&2
+		if [ "$mode" = install ]; then
+			echo "warning: node not found on PATH; agy watch hooks not installed" >&2
+		elif [ -e "$hooks_file" ]; then
+			echo "warning: node not found on PATH; agy watch hooks left in place in $hooks_file" >&2
+		fi
 		return 0
 	fi
 	node -e '
@@ -186,7 +197,8 @@ if (mode === "uninstall") {
 	// Our group only: every other group is left as it is. Its two flat arrays are rewritten, so a moved install is updated in place.
 	cfg[NAME] = Object.assign(mine ?? {}, want);
 }
-const indent = text === null ? 2 : /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2;
+// A single-line file stays single-line; an indented one keeps its indentation.
+const indent = text === null ? 2 : /\n/.test(text.replace(/\n$/, "")) ? /^[ \t]+(?=")/m.exec(text)?.[0] ?? 2 : undefined;
 const out = JSON.stringify(cfg, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
 if (out !== text) {
 	// Write through a symlinked hooks.json (dotfile managers) instead of replacing the link.
