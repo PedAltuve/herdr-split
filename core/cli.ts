@@ -341,9 +341,10 @@ async function split(values: Values): Promise<number> {
 	}
 	if (reserved) {
 		try {
-			bindObserver(reserved.link, pane, terminal);
 			const who = name ? ` ${name}` : "";
-			watching = reserved.mode === "every-turn"
+			// The pick may already have ended (cancelled) and closed the link: never announce a closed link as watching.
+			if (!bindObserver(reserved.link, pane, terminal)) watching = " The watch link was closed before it was bound (the pick ended first).";
+			else watching = reserved.mode === "every-turn"
 				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
 				: ` Watching (on-demand): /split send${who} announces the new turns; /split unwatch${who} stops it.`;
 		} catch (error) {
@@ -618,17 +619,18 @@ async function agyHook(event: string | undefined): Promise<number> {
 		// Only a real integer step id: Number("") or Number(null) would be 0 and block every later turn.
 		const id = path[at]!.id;
 		const step = /^\d+$/.test(id) ? Number(id) : Number.NaN;
-		let lagging = false;
+		const lagging: string[] = [];
 		for (const { link } of mine) {
 			try {
 				const done = forward(link, { source: "agy", prompt, reply }, Number.isInteger(step) ? { agyStep: step } : {});
-				if (done?.lagging) lagging = true;
+				if (done?.lagging) lagging.push(link);
 				else if (done?.announce) spawnAnnounce(link);
 			} catch (e) {
 				problems.push(`link ${link}: ${(e as Error).message}`);
 			}
 		}
-		if (lagging) problems.unshift("the transcript has no new user step since the last forwarded turn (it lags)");
+		// Per link: another link may have forwarded this turn, so the lag is only true for the links named here.
+		for (const link of lagging.reverse()) problems.unshift(`link ${link}: the transcript has no new user step since the last forwarded turn (it lags)`);
 		if (problems.length) throw new Error([...new Set(problems)].join("; "));
 	} catch (e) {
 		let message = ((e as Error).message || String(e)).replace(/\s+/g, " ");

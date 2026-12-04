@@ -123,6 +123,27 @@ export function clearStaleGuard(guard: string, beforeRemove?: () => void): void 
 }
 
 /**
+ * Create `file` exclusively with `content`. When the write fails (ENOSPC, for example) the descriptor is closed and the
+ * empty file removed, so no contender waits for it to turn stale. EEXIST from the create passes through unchanged.
+ */
+function createExclusive(file: string, content: string): void {
+	const fd = openSync(file, "wx", 0o600);
+	try {
+		writeFileSync(fd, content);
+	} catch (e) {
+		// The write's own error is the one reported: a failing cleanup must not replace it.
+		try {
+			closeSync(fd);
+		} catch {}
+		try {
+			rmSync(file, { force: true });
+		} catch {}
+		throw e;
+	}
+	closeSync(fd);
+}
+
+/**
  * Run `fn` while holding `<lock>.reclaim`, the guard that serialises everything that removes a lock file (stale
  * recovery and release). Whoever holds it is the only one who can delete or replace the lock, so a check of the lock
  * and the removal that follows it cannot be separated by another process. A guard older than a few seconds is a crashed
@@ -134,9 +155,7 @@ function withGuard(lock: string, fn: () => void, force: boolean): void {
 	const mine = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
-			const fd = openSync(guard, "wx", 0o600);
-			writeFileSync(fd, mine);
-			closeSync(fd);
+			createExclusive(guard, mine);
 			break;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
@@ -205,9 +224,7 @@ function acquire(lock: string, waitMs: number): string | undefined {
 	const token = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
-			const fd = openSync(lock, "wx", 0o600);
-			writeFileSync(fd, token);
-			closeSync(fd);
+			createExclusive(lock, token);
 			return token;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
@@ -340,11 +357,12 @@ export function openLink(opts: { link?: string; name?: string; observer: string;
 	return { link, dir, mode };
 }
 
-/** Set the observer of a link opened `pending`. A link closed meanwhile (its pick ended first) stays closed. */
-export function bindObserver(link: string, observer: string, terminal?: string): void {
-	update(link, (l) => {
+/** Set the observer of a link opened `pending`. A link closed meanwhile (its pick ended first) stays closed; returns whether the link is open. */
+export function bindObserver(link: string, observer: string, terminal?: string): boolean {
+	return update(link, (l) => {
 		l.observer = observer;
 		if (terminal) l.observerTerminal = terminal;
+		return !l.closed;
 	});
 }
 

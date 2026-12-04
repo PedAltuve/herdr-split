@@ -31,7 +31,7 @@ function runWithPath(path: string, ...args: string[]) {
 function isolatedPath(opts: { node: boolean }): string {
 	const tools = mkdtempSync(join(tmpdir(), "herdr-split-tools-"));
 	cleanup.push(tools);
-	for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "cmp", "printf", "rm", "rmdir", ...(opts.node ? ["node"] : [])]) {
+	for (const t of ["dirname", "readlink", "mkdir", "ln", "cat", "cmp", "printf", "rm", "rmdir", "grep", ...(opts.node ? ["node"] : [])]) {
 		const found = [dirname(process.execPath), "/usr/bin", "/bin"].map((d) => join(d, t)).find((f) => existsSync(f));
 		if (found) symlinkSync(found, join(tools, t));
 	}
@@ -387,6 +387,47 @@ test("S18: uninstall without node leaves the Claude and agy hooks in place and s
 	assert.equal(readFileSync(settings(), "utf8"), beforeSettings);
 	assert.equal(readFileSync(hooksFile(), "utf8"), beforeHooks);
 	assert.equal(lstatSync(bin(), { throwIfNoEntry: false }), undefined);
+});
+
+test("#24 S5: uninstall without node does not warn for settings and hooks files that never held our hooks", () => {
+	withGemini();
+	mkdirSync(join(home, ".claude"), { recursive: true });
+	const own = { hooks: { Stop: [{ hooks: [{ type: "command", command: "my-stop.sh" }] }] } };
+	const agy = { herdr: { Stop: [{ command: "herdr agy stop", timeout: 5 }] } };
+	writeFileSync(settings(), JSON.stringify(own, null, 2) + "\n");
+	writeFileSync(hooksFile(), JSON.stringify(agy, null, 2) + "\n");
+	const r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, ""]);
+	assert.equal(readFileSync(settings(), "utf8"), JSON.stringify(own, null, 2) + "\n");
+	assert.equal(readFileSync(hooksFile(), "utf8"), JSON.stringify(agy, null, 2) + "\n");
+});
+
+test("#24 S5: uninstall without node still warns when our hooks are spelled differently, the file cannot be read, or there is no grep", () => {
+	withGemini();
+	mkdirSync(join(home, ".claude"), { recursive: true });
+	const warnings = "warning: node not found on PATH; Claude Code watch hooks left in place in " + settings() + "\nwarning: node not found on PATH; agy watch hooks left in place in " + hooksFile() + "\n";
+	// the apostrophe JSON-escaped, as another editor may write it
+	writeFileSync(settings(), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "'/x/herdr-split' watch-hook claude stop" }] }] } }).replace(/'/g, "\\u0027"));
+	writeFileSync(hooksFile(), JSON.stringify({ "herdr-split": { Stop: [{ command: "'/x/herdr-split' watch-hook agy stop", timeout: 10 }] } }).replace(/'/g, "\\u0027"));
+	let r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, warnings]);
+	// any JSON escape could spell our command another way: the file may hold our hooks
+	writeFileSync(settings(), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "'/x/herdr-split' watch-hook claude stop" }] }] } }).replace("watch-hook", "watch-\\u0068ook"));
+	writeFileSync(hooksFile(), JSON.stringify({ "herdr-split": { Stop: [{ command: "'/x/herdr-split' watch-hook agy stop", timeout: 10 }] } }).replace("hook agy", "hook\\u0020agy"));
+	r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, warnings]);
+	// a path grep cannot read (a directory) and no grep at all both keep the warning
+	rmSync(settings());
+	mkdirSync(settings());
+	r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, warnings]);
+	const noGrep = isolatedPath({ node: false });
+	rmSync(join(noGrep, "grep"));
+	rmSync(settings(), { recursive: true });
+	writeFileSync(settings(), "{}\n");
+	writeFileSync(hooksFile(), "{}\n");
+	r = runWithPath(noGrep, "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, warnings]);
 });
 
 test("S18 preserve/uninstall without node and without hook files prints no warning", () => {

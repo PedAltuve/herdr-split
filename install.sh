@@ -62,13 +62,23 @@ hook_bin_path() {
 	printf '%s\n' "$bin"
 }
 
+# Without node to parse it: whether file $1 may hold one of our hooks (a text match on $2, any spelling of the command
+# that calls that subcommand). Only a readable file that never mentions it, and has no JSON \u escape that could spell it
+# another way, says no: without grep, or when grep cannot read the file, assume it may, so the warning is never lost.
+has_our_hooks() {
+	[ -e "$1" ] || return 1
+	command -v grep >/dev/null 2>&1 || return 0
+	grep -Eq "$2|\\\\u" "$1" 2>/dev/null
+	[ $? -ne 1 ]
+}
+
 # Claude Code hooks (watch links): merge only our two entries into ~/.claude/settings.json.
 claude_hooks() {
 	settings="$HOME/.claude/settings.json"
 	if ! command -v node >/dev/null 2>&1; then
 		if [ "$mode" = install ]; then
 			echo "warning: node not found on PATH; Claude Code watch hooks not installed" >&2
-		elif [ -e "$settings" ]; then
+		elif has_our_hooks "$settings" "watch-hook claude (prompt|stop)"; then
 			echo "warning: node not found on PATH; Claude Code watch hooks left in place in $settings" >&2
 		fi
 		return 0
@@ -161,7 +171,7 @@ agy_hooks() {
 	if ! command -v node >/dev/null 2>&1; then
 		if [ "$mode" = install ]; then
 			echo "warning: node not found on PATH; agy watch hooks not installed" >&2
-		elif [ -e "$hooks_file" ]; then
+		elif has_our_hooks "$hooks_file" "watch-hook agy (pre|stop)"; then
 			echo "warning: node not found on PATH; agy watch hooks left in place in $hooks_file" >&2
 		fi
 		return 0

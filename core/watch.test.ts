@@ -5,7 +5,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { announce, clearStaleGuard, NOTES_HEADER, openLink, type Run } from "./watch.ts";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { announce, bindObserver, clearStaleGuard, NOTES_HEADER, openLink, type Run } from "./watch.ts";
 
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 
@@ -673,4 +675,83 @@ test("S24: a lock that cannot be released never replaces the operation's own err
 		else process.env.XDG_STATE_HOME = before;
 	}
 	void t;
+});
+
+// ---- issue #24 S3: a lock or guard file whose token write fails leaks no descriptor and is not left behind ----
+
+test("#24 S3: when the token write of the guard (or the lock) fails, the descriptor is closed and the empty file removed", () => {
+	const sb = sandbox();
+	sb.open("full");
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	const dir = join(sb.root, "full");
+	// Open descriptors, where procfs shows them (Linux); elsewhere only the file cleanup and the errors are checked.
+	const fds = () => (existsSync("/proc/self/fd") ? readdirSync("/proc/self/fd").length : 0);
+	const real = fs.writeFileSync;
+	// Fail the n-th write to a descriptor (the token writes; every other write goes through a path), as a full disk would.
+	const failFdWrite = (n: number) => {
+		let seen = 0;
+		return mock.method(fs, "writeFileSync", (...args: Parameters<typeof real>) => {
+			if (typeof args[0] === "number" && ++seen === n) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+			return real(...args);
+		});
+	};
+	const err = mock.method(console, "error", () => {});
+	try {
+		const open = fds();
+		// 1st descriptor write is the lock's token: the operation fails with the write's error and no empty lock stays.
+		let m = failFdWrite(1);
+		syncBuiltinESMExports();
+		assert.throws(() => bindObserver("full", "w1:p7"), { code: "ENOSPC" });
+		m.mock.restore();
+		syncBuiltinESMExports();
+		assert.equal(fds(), open);
+		assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith("lock")), []);
+		// 2nd is the guard's token on release: the release reports it, and no empty guard is left for contenders to wait on.
+		m = failFdWrite(2);
+		syncBuiltinESMExports();
+		bindObserver("full", "w1:p8");
+		m.mock.restore();
+		syncBuiltinESMExports();
+		assert.equal(fds(), open);
+		assert.equal(existsSync(join(dir, "lock.reclaim")), false);
+		const lines = err.mock.calls.map((c) => String(c.arguments[0]));
+		assert.equal(lines.length, 1);
+		assert.match(lines[0]!, /^herdr-split: could not release the lock .*lock: ENOSPC/);
+		assert.equal(JSON.parse(readFileSync(join(dir, "link.json"), "utf8")).observer, "w1:p8");
+	} finally {
+		mock.restoreAll();
+		syncBuiltinESMExports();
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+});
+
+// ---- issue #24 S2: a link still waiting for its observer is never listed, forwarded by a hook, or announced ----
+
+test("#24 S2: an unbound pending link stays out of list, forward and announce", () => {
+	const sb = sandbox();
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	try {
+		openLink({ link: "pend", observer: "", pending: true, source: "w1:p1", mode: "every-turn" });
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+	const list = sb.run(["watch", "list", "--source-pane", "w1:p1"]);
+	assert.equal(list.status, 0, list.stderr);
+	assert.doesNotMatch(list.stdout, /pend/);
+	// a source hook forwards only to the links listed for its pane
+	const transcript = join(sb.dir, "t.jsonl");
+	writeFileSync(transcript, JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nq\n</USER_REQUEST>" }) + "\n" + JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "r" }) + "\n");
+	const hook = sb.run(["watch-hook", "agy", "stop"], { input: JSON.stringify({ transcriptPath: transcript }), env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" } });
+	assert.deepEqual([hook.status, hook.stdout, hook.stderr], [0, "{}", ""]);
+	assert.equal(existsSync(join(sb.root, "pend", "turns.jsonl")), false);
+	// even with a turn in it, there is no observer to announce to
+	assert.equal(sb.turn("pend", 1).status, 0);
+	const send = sb.run(["watch", "send", "--link", "pend"]);
+	assert.equal(send.status, 0, send.stderr);
+	assert.deepEqual(sb.prompts(), []);
+	assert.deepEqual(sb.readCalls(), []);
 });
