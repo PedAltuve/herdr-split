@@ -411,6 +411,11 @@ test("#24 S5: uninstall without node still warns when our hooks are spelled diff
 	writeFileSync(hooksFile(), JSON.stringify({ "herdr-split": { Stop: [{ command: "'/x/herdr-split' watch-hook agy stop", timeout: 10 }] } }).replace(/'/g, "\\u0027"));
 	let r = runWithPath(isolatedPath({ node: false }), "--uninstall");
 	assert.deepEqual([r.code, r.stderr], [0, warnings]);
+	// any JSON escape could spell our command another way: the file may hold our hooks
+	writeFileSync(settings(), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "'/x/herdr-split' watch-hook claude stop" }] }] } }).replace("watch-hook", "watch-\\u0068ook"));
+	writeFileSync(hooksFile(), JSON.stringify({ "herdr-split": { Stop: [{ command: "'/x/herdr-split' watch-hook agy stop", timeout: 10 }] } }).replace("hook agy", "hook\\u0020agy"));
+	r = runWithPath(isolatedPath({ node: false }), "--uninstall");
+	assert.deepEqual([r.code, r.stderr], [0, warnings]);
 	// a path grep cannot read (a directory) and no grep at all both keep the warning
 	rmSync(settings());
 	mkdirSync(settings());
@@ -418,6 +423,8 @@ test("#24 S5: uninstall without node still warns when our hooks are spelled diff
 	assert.deepEqual([r.code, r.stderr], [0, warnings]);
 	const noGrep = isolatedPath({ node: false });
 	rmSync(join(noGrep, "grep"));
+	rmSync(settings(), { recursive: true });
+	writeFileSync(settings(), "{}\n");
 	writeFileSync(hooksFile(), "{}\n");
 	r = runWithPath(noGrep, "--uninstall");
 	assert.deepEqual([r.code, r.stderr], [0, warnings]);

@@ -63,12 +63,12 @@ hook_bin_path() {
 }
 
 # Without node to parse it: whether file $1 may hold one of our hooks (a text match on $2, any spelling of the command
-# that calls that subcommand). Only a readable file that never mentions it says no: without grep, or when grep cannot
-# read the file, assume it may, so the warning is never lost.
+# that calls that subcommand). Only a readable file that never mentions it, and has no JSON \u escape that could spell it
+# another way, says no: without grep, or when grep cannot read the file, assume it may, so the warning is never lost.
 has_our_hooks() {
 	[ -e "$1" ] || return 1
 	command -v grep >/dev/null 2>&1 || return 0
-	grep -Eq "$2" "$1" 2>/dev/null
+	grep -Eq "$2|\\\\u" "$1" 2>/dev/null
 	[ $? -ne 1 ]
 }
 
