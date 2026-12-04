@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1030,10 +1030,74 @@ test("S1: pick --watch tells the new agent it is watching", async () => {
 	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	const session = piSession(sb.dir);
 	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	// pick runs in the observer pane (w1:p7), whose link `split` opened.
+	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
+	assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.match(run[3]!, /You are watching the source conversation/);
+});
+
+/** A pick in the observer pane w1:p7 with fzf answering `fzf` (a shell snippet) and codex exiting `codexExit`. */
+function pickIn(sb: ReturnType<typeof sandbox>, opts: { fzf?: string; codexExit?: number; watch?: boolean; link?: boolean } = {}) {
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir, { recursive: true });
+	writeFileSync(join(bindir, "fzf"), `#!/bin/sh\ncat >/dev/null\n${opts.fzf ?? "printf '1\\t1. build it\\n'"}\n`, { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), `#!/bin/sh\nexit ${opts.codexExit ?? 0}\n`, { mode: 0o755 });
+	const session = piSession(sb.dir);
+	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
+	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
+	if (opts.link !== false) assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", ...(opts.watch === false ? [] : ["--watch", "on-demand"])], { env, encoding: "utf8" });
+	const closed = () => (existsSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json")) ? JSON.parse(readFileSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json"), "utf8")).closed : undefined);
+	return { res, closed };
+}
+
+test("S9: pick --watch without an open link for its pane (opening it failed) does not tell the new agent it is watching", async () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { link: false });
+	assert.equal(res.status, 0, res.stderr);
+	const run = await until(() => runs(sb)[0]);
+	assert.match(run[3]!, /^\[herdr-split\] This conversation is a split/);
+	assert.doesNotMatch(run[3]!, /watching the source conversation/);
+});
+
+test("S9 preserve: pick without --watch never says it is watching, even when a link exists", async () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { watch: false });
+	assert.equal(res.status, 0, res.stderr);
+	assert.doesNotMatch((await until(() => runs(sb)[0]))[3]!, /watching the source conversation/);
+});
+
+test("S13: cancelling the branch-point picker closes the link; exit 130, nothing is announced to the pane", () => {
+	const sb = sandbox();
+	for (const fzf of ["exit 130", "exit 1", "printf ''"]) {
+		const { res, closed } = pickIn(sb, { fzf });
+		assert.equal(res.status, 130, fzf);
+		assert.equal(res.stdout, "");
+		assert.equal(res.stderr, "herdr-split: split cancelled\n");
+		assert.equal(closed(), true, fzf);
+		rmSync(join(sb.dir, "state"), { recursive: true });
+	}
+	assert.deepEqual(runs(sb), []);
+});
+
+test("S13: an agent that fails to start closes the link; one that ran and exited normally leaves it open", () => {
+	const sb = sandbox();
+	const failed = pickIn(sb, { codexExit: 127 });
+	assert.equal(failed.res.status, 127);
+	assert.equal(failed.closed(), true);
+	rmSync(join(sb.dir, "state"), { recursive: true });
+	const fine = pickIn(sb, { codexExit: 0 });
+	assert.equal(fine.res.status, 0, fine.res.stderr);
+	assert.equal(fine.closed(), false);
+});
+
+test("S13 preserve: cancelling a pick that has no link just exits 130", () => {
+	const sb = sandbox();
+	const { res } = pickIn(sb, { fzf: "exit 130", link: false, watch: false });
+	assert.deepEqual([res.status, res.stdout, res.stderr], [130, "", "herdr-split: split cancelled\n"]);
 });
 
 /** An open link from this pane to w1:p7 with one finished turn. */

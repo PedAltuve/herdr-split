@@ -359,24 +359,45 @@ async function pick(values: Values): Promise<number> {
 	const src = required(values, "source-pane");
 	const self = sourcePane(undefined);
 	const session = readSession(kind, required(values, "session"));
-	const lines = [...session.turns].reverse().map((t) => `${t.index}\t${t.index}. ${t.prompt.replace(/\t/g, " ")}`);
-	const fzf = spawnSync("fzf", ["--delimiter", "\t", "--with-nth", "2..", "--no-sort", "--header", "Branch after which turn? The branch keeps that turn and everything before it. Esc cancels."], {
-		input: lines.join("\n"),
-		stdio: ["pipe", "pipe", "inherit"],
-		encoding: "utf8",
-	});
-	if (fzf.error) throw new UsageError(`fzf is required for picking: ${fzf.error.message}`);
-	const index = Number(String(fzf.stdout).split("\t")[0]);
-	const turn = session.turns.find((t) => t.index === index);
-	if (fzf.status !== 0 || !turn) {
-		console.error("herdr-split: split cancelled");
-		return 130;
+	// The link `split`/`launch` opened for this pane (its observer), if opening it worked: the notice says "watching" only then,
+	// and the link closes when this pick ends without a running agent (cancelled, or the agent failed to start).
+	// Looked up late (after the user chose): `split` opens the link right after the pane, which may be after this pick started.
+	const ownLink = () => (values.watch === undefined ? undefined : listOpen(src).find((l) => l.observer === self)?.link);
+	const closeOwnLink = () => {
+		const link = ownLink();
+		if (!link) return;
+		try {
+			closeLink(link);
+		} catch (e) {
+			console.error(`herdr-split: could not close the watch link ${link}: ${(e as Error).message}`);
+		}
+	};
+	try {
+		const lines = [...session.turns].reverse().map((t) => `${t.index}\t${t.index}. ${t.prompt.replace(/\t/g, " ")}`);
+		const fzf = spawnSync("fzf", ["--delimiter", "\t", "--with-nth", "2..", "--no-sort", "--header", "Branch after which turn? The branch keeps that turn and everything before it. Esc cancels."], {
+			input: lines.join("\n"),
+			stdio: ["pipe", "pipe", "inherit"],
+			encoding: "utf8",
+		});
+		if (fzf.error) throw new UsageError(`fzf is required for picking: ${fzf.error.message}`);
+		const index = Number(String(fzf.stdout).split("\t")[0]);
+		const turn = session.turns.find((t) => t.index === index);
+		if (fzf.status !== 0 || !turn) {
+			console.error("herdr-split: split cancelled");
+			closeOwnLink();
+			return 130;
+		}
+		const cwd = session.cwd || process.cwd();
+		const plan = prepareTarget({ agent, session, cutId: turn.cutId, outDir: outDir() });
+		spawnNotify(self, splitNotice({ sourcePane: src, sourceAgent: values["source-agent"] || kind, cwd, transcript: plan.transcript, name, role, prompt, watch: ownLink() !== undefined }), name);
+		const run = spawnSync("sh", ["-c", plan.command], { stdio: "inherit", cwd });
+		// The shell could not run the agent (126 not executable, 127 not found, or no shell): there is nothing to observe.
+		if (run.error || run.status === 126 || run.status === 127) closeOwnLink();
+		return run.status ?? 1;
+	} catch (e) {
+		closeOwnLink();
+		throw e;
 	}
-	const cwd = session.cwd || process.cwd();
-	const plan = prepareTarget({ agent, session, cutId: turn.cutId, outDir: outDir() });
-	spawnNotify(self, splitNotice({ sourcePane: src, sourceAgent: values["source-agent"] || kind, cwd, transcript: plan.transcript, name, role, prompt, watch: values.watch !== undefined }), name);
-	const run = spawnSync("sh", ["-c", plan.command], { stdio: "inherit", cwd });
-	return run.status ?? 1;
 }
 
 async function notify(values: Values): Promise<void> {
