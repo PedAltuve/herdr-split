@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NOTES_HEADER } from "./watch.ts";
+import { announce, NOTES_HEADER, openLink, type Run } from "./watch.ts";
 
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 
@@ -23,6 +23,7 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
 const k = a.slice(0, 2).join(" ");
 if (process.env.FAKE_GONE && k === "pane get") { process.stdout.write(JSON.stringify({ error: { code: "pane_not_found", message: "no such pane" } })); process.exit(1); }
 if (process.env.FAKE_TERMINAL && k === "pane get") { process.stdout.write(JSON.stringify({ result: { pane: { pane_id: a[2], terminal_id: process.env.FAKE_TERMINAL } } })); process.exit(0); }
+if (process.env.FAKE_HANG === k) { setInterval(() => {}, 1000); return; }
 if (process.env.FAKE_FAIL === k) { process.stderr.write("boom " + k); process.exit(1); }
 process.stdout.write("{}");
 `,
@@ -453,4 +454,101 @@ test("S5: the same terminal, an unknown terminal and a link without a recorded o
 	assert.equal(sb.run(["watch", "send", "--link", "unk"]).stdout, "announced turn 1 of link unk\n");
 	assert.equal(sb.run(["watch", "send", "--link", "old"], { env: { FAKE_TERMINAL: "anything" } }).stdout, "announced turn 1 of link old\n");
 	assert.equal(sb.prompts().length, 3);
+});
+
+// ---- watch follow-ups S10: a herdr agent prompt that times out may have delivered the pointer ----
+
+const linkJson = (sb: ReturnType<typeof sandbox>, link: string) => JSON.parse(readFileSync(join(sb.root, link, "link.json"), "utf8"));
+
+test("S10: an agent prompt that times out counts as delivered (announced advances) and is reported as uncertain; the turns are not announced again", () => {
+	const sb = sandbox();
+	sb.open("to");
+	sb.turn("to", 1);
+	sb.turn("to", 2);
+	const hung = sb.run(["watch", "send", "--link", "to"], { env: { FAKE_HANG: "agent prompt", HERDR_SPLIT_HERDR_TIMEOUT_MS: "400" } });
+	assert.equal(hung.status, 0, hung.stderr);
+	assert.equal(hung.stdout, "announced turns 1-2 of link to (delivery uncertain)\n");
+	assert.equal(hung.stderr, "herdr-split: herdr agent prompt timed out: turns 1-2 of link to may not have reached the observer, and will not be announced again\n");
+	assert.equal(linkJson(sb, "to").announced, 2);
+	assert.equal(linkJson(sb, "to").closed, false);
+	assert.equal(sb.run(["watch", "send", "--link", "to"]).stdout, "nothing to announce on link to\n");
+	assert.equal(sb.prompts().length, 1);
+	sb.turn("to", 3);
+	assert.equal(sb.run(["watch", "send", "--link", "to"]).stdout, "announced turn 3 of link to\n");
+});
+
+test("S10 preserve: a pane get that times out, and a real agent prompt error, keep the turns pending and the link open", () => {
+	const sb = sandbox();
+	sb.open("pend");
+	sb.turn("pend", 1);
+	const get = sb.run(["watch", "send", "--link", "pend"], { env: { FAKE_HANG: "pane get", HERDR_SPLIT_HERDR_TIMEOUT_MS: "400" } });
+	assert.equal(get.status, 1);
+	assert.equal(get.stdout, "");
+	assert.match(get.stderr, /^herdr-split: herdr pane get w1:p7 failed \(exit \d+\): .*; the link stays open\n$/);
+	assert.equal(linkJson(sb, "pend").announced, 0);
+	const bad = sb.run(["watch", "send", "--link", "pend"], { env: { FAKE_FAIL: "agent prompt" } });
+	assert.equal(bad.status, 1);
+	assert.equal(linkJson(sb, "pend").announced, 0);
+	assert.equal(sb.run(["watch", "send", "--link", "pend"]).stdout, "announced turn 1 of link pend\n");
+});
+
+// ---- watch follow-ups S12: stale-lock recovery with several contenders; a lock is released only by its owner ----
+
+test("S12: with a stale lock and many contenders every read-modify-write is serialised: no note is lost", async () => {
+	const sb = sandbox();
+	for (let round = 0; round < 8; round++) {
+		const link = `st${round}`;
+		sb.open(link);
+		const lock = join(sb.root, link, "lock");
+		writeFileSync(lock, "999999999");
+		utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+		const codes = await parallel(sb, Array.from({ length: 24 }, (_, i) => ({ args: ["note", "--link", link, "--from", "critic", "--text", `n${i}`] })));
+		assert.deepEqual(codes, Array(24).fill(0), `round ${round}`);
+		assert.equal(readdirSync(join(sb.root, link, "notes")).length, 24, `round ${round}`);
+		assert.equal(linkJson(sb, link).noteSeq, 24);
+		assert.equal(existsSync(lock), false);
+		assert.deepEqual(readdirSync(join(sb.root, link)).filter((n) => /stale|reclaim/.test(n)), []);
+	}
+});
+
+test("S12: a process that lost its lock (reclaimed as stale while it ran) never removes the lock of the process that took over", () => {
+	const sb = sandbox();
+	sb.open("own");
+	sb.turn("own", 1);
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	try {
+		const lock = join(sb.root, "own", "announce.lock");
+		const run: Run = (args) => {
+			if (args[0] === "agent") {
+				// another process reclaimed our lock as stale and now holds its own
+				writeFileSync(lock, "4242:someone-else");
+			}
+			return { code: 0, stdout: "{}", stderr: "" };
+		};
+		assert.equal(announce("own", run).status, "sent");
+		assert.equal(readFileSync(lock, "utf8"), "4242:someone-else");
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
+});
+
+test("S11: openLink with suffixIfTaken reserves the preferred id atomically and falls back to a suffixed one; a plain open of a taken id still fails", () => {
+	const sb = sandbox();
+	const before = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(sb.dir, "state");
+	try {
+		const open = (extra = {}) => openLink({ link: "rev", observer: "w1:p7", source: "w1:p1", ...extra });
+		assert.equal(open({ suffixIfTaken: true }).link, "rev");
+		const second = open({ suffixIfTaken: true }).link;
+		assert.match(second, /^rev-[0-9a-f]{4}$/);
+		assert.throws(() => open(), /link rev already exists/);
+		assert.deepEqual(readdirSync(sb.root).sort(), ["rev", second].sort());
+		assert.match(openLink({ link: "x".repeat(64), observer: "w1:p7", source: "w1:p1", suffixIfTaken: true }).link, /^x{64}$/);
+		assert.match(openLink({ link: "x".repeat(64), observer: "w1:p7", source: "w1:p1", suffixIfTaken: true }).link, /^x{58}-[0-9a-f]{4}$/);
+	} finally {
+		if (before === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = before;
+	}
 });

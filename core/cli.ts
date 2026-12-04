@@ -7,7 +7,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { normalizePrompt, parseSplitCommand } from "./command.ts";
@@ -190,12 +189,6 @@ function watchMode(values: Values, role: Role | undefined): Mode | undefined {
 	return resolveWatch(flag, values.bareWatch === true, role);
 }
 
-/** Link id for a watched split: its name when free, else the name plus a suffix; unnamed splits get a generated id. */
-function linkIdFor(name: string | undefined): string | undefined {
-	if (!name) return undefined;
-	return existsSync(join(stateRoot(), name)) ? `${name}-${randomBytes(2).toString("hex")}` : name;
-}
-
 async function launch(values: Values): Promise<void> {
 	const { agent: resolved, role, name } = target(values);
 	const mode = watchMode(values, role);
@@ -217,7 +210,7 @@ async function launch(values: Values): Promise<void> {
 	let watchError: string | undefined;
 	if (mode) {
 		try {
-			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode, sourceSession: conversationId(kind, values.session!, values["session-id"]), observerTerminal: terminal });
+			const opened = openLink({ link: name, suffixIfTaken: true, name, observer: pane, source: src, mode, sourceSession: conversationId(kind, values.session!, values["session-id"]), observerTerminal: terminal });
 			watch = { link: opened.link, mode: opened.mode };
 		} catch (error) {
 			// The pane is already open: the split goes on, without a link, and says so.
@@ -331,7 +324,7 @@ async function split(values: Values): Promise<number> {
 	if (mode) {
 		// The observer is the new pane; the picker inside it only needs to know it is watching.
 		try {
-			const opened = openLink({ link: linkIdFor(name), name, observer: pane, source: src, mode, sourceSession: conversationId(kind, file, sessionId), observerTerminal: terminal });
+			const opened = openLink({ link: name, suffixIfTaken: true, name, observer: pane, source: src, mode, sourceSession: conversationId(kind, file, sessionId), observerTerminal: terminal });
 			const who = name ? ` ${name}` : "";
 			watching = opened.mode === "every-turn"
 				? ` Watching (every-turn): each finished turn is announced; /split unwatch${who} stops it.`
@@ -441,7 +434,11 @@ async function watch(values: Values, action: string | undefined): Promise<number
 		}
 		case "send": {
 			const r = announce(link());
-			if (r.status === "sent") console.log(`announced ${r.from === r.to ? `turn ${r.to}` : `turns ${r.from}-${r.to}`} of link ${link()}`);
+			if (r.status === "sent") {
+				const range = r.from === r.to ? `turn ${r.to}` : `turns ${r.from}-${r.to}`;
+				console.log(`announced ${range} of link ${link()}${r.uncertain ? " (delivery uncertain)" : ""}`);
+				if (r.uncertain) console.error(`herdr-split: herdr agent prompt timed out: ${range} of link ${link()} may not have reached the observer, and will not be announced again`);
+			}
 			else if (r.status === "nothing") console.log(`nothing to announce on link ${link()}`);
 			else if (r.status === "in-progress") console.log(`an announce is already running on link ${link()}; it announces these turns when it finishes`);
 			else if (r.status === "closed-link") console.error(`herdr-split: link ${link()} is closed`);

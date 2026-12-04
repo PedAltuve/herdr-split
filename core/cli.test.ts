@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1364,4 +1364,27 @@ test("S5: /split send and unwatch from Claude only see the links of this convers
 	const closed = fromTranscript(sb, [hi, slashEntry("s1", "u", "unwatch")]);
 	assert.deepEqual([closed.status, closed.stdout, closed.stderr], [0, "Watch link mine closed. The observer pane w1:p8 stays open.\n", ""]);
 	assert.deepEqual(watchRows(sb).map((l) => l.link), ["elsewhere"]);
+});
+
+test("S11: concurrent watched launches with the same --name all get a link, the first one the bare name", async () => {
+	const sb = sandbox();
+	const launches = Array.from({ length: 8 }, () => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+		const c = spawn(BIN, launchArgs(sb, "--agent", "claude", "--name", "rev", "--watch", "on-demand"), { env: sb.env, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		c.stdout.on("data", (d) => (out += d));
+		c.stderr.on("data", (d) => (err += d));
+		c.on("close", (code) => resolve({ code, out, err }));
+	}));
+	const results = await Promise.all(launches);
+	for (const r of results) {
+		assert.equal(r.code, 0, r.err);
+		assert.equal(r.err, "");
+		assert.ok(JSON.parse(r.out).watch, r.out);
+	}
+	const links = results.map((r) => JSON.parse(r.out).watch.link as string);
+	assert.equal(new Set(links).size, 8);
+	assert.equal(links.filter((l) => l === "rev").length, 1);
+	for (const l of links) assert.match(l, /^rev(-[0-9a-f]{4})?$/);
+	assert.equal(watchList(sb).length, 8);
 });

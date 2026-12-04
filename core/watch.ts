@@ -5,16 +5,19 @@
  *   link.json    the link record
  *   turns.jsonl  one `{seq, at, source, prompt, reply}` per finished source turn (data for the observer)
  *   notes/       one file per pending observer note (so a note is never rewritten or lost)
- *   lock          exclusive-create lock; every read-modify-write of the link holds it, and it is never held across herdr calls
+ *   lock          exclusive-create lock holding its owner's `pid:random` token; every read-modify-write of the link holds it, and it is never held across herdr calls.
+ *                 Stale recovery and release both go through `lock.reclaim` (a guard), so with any number of contenders only one process
+ *                 at a time checks and removes the lock, and a process removes the lock only when it still holds its own token
  *   announce.lock held by the one announce talking to herdr, so announces never overlap
  *
  * Only one announce runs at a time and `announced` moves only after herdr accepted the pointer, so a failed announce
  * leaves its turns pending. A send that finds an announce running leaves its turns to it: the runner checks for new
- * turns after releasing announce.lock.
+ * turns after releasing announce.lock. A `herdr agent prompt` that times out may have delivered the pointer, so its turns count
+ * as announced (reported as uncertain) rather than being announced twice.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UsageError } from "./split.ts";
@@ -78,46 +81,90 @@ function alive(pid: number): boolean {
 	}
 }
 
-function reclaimIfStale(lock: string): void {
-	let owner: string;
-	try {
-		owner = readFileSync(lock, "utf8");
-		const age = Date.now() - statSync(lock).mtimeMs;
-		const pid = Number(owner);
-		if (age < 30_000 && (!Number.isInteger(pid) || pid <= 0 || alive(pid))) return;
-	} catch {
-		return;
-	}
-	const aside = `${lock}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-	try {
-		renameSync(lock, aside);
-	} catch {
-		return;
-	}
-	// Another process may have replaced the stale lock between our read and the rename: put a live one back.
-	if (readFileSync(aside, "utf8") !== owner) {
+const GUARD_STALE_MS = 5_000;
+
+/**
+ * Run `fn` while holding `<lock>.reclaim`, the guard that serialises everything that removes a lock file (stale
+ * recovery and release). Whoever holds it is the only one who can delete or replace the lock, so a check of the lock
+ * and the removal that follows it cannot be separated by another process. A guard older than a few seconds is a crashed
+ * holder's (it is held for two syscalls) and is cleared. Without the guard after 10 s, `fn` runs only when `force`.
+ */
+function withGuard(lock: string, fn: () => void, force: boolean): void {
+	const guard = `${lock}.reclaim`;
+	const deadline = Date.now() + 10_000;
+	for (;;) {
 		try {
-			linkSync(aside, lock);
-		} catch {
-			// somebody already holds a fresh lock
+			closeSync(openSync(guard, "wx", 0o600));
+			break;
+		} catch (e) {
+			if ((e as { code?: string }).code !== "EEXIST") throw e;
+			try {
+				if (Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS) rmSync(guard, { force: true });
+			} catch {
+				// already gone
+			}
+			if (Date.now() > deadline) {
+				if (force) fn();
+				return;
+			}
+			sleep(5);
 		}
 	}
-	rmSync(aside, { force: true });
+	try {
+		fn();
+	} finally {
+		rmSync(guard, { force: true });
+	}
 }
 
-/** Take an exclusive-create lock file; false when another live process still holds it after `waitMs`. */
-function acquire(lock: string, waitMs: number): boolean {
+/** Remove `lock` when its holder is gone (or it is older than 30s). Only one process at a time looks and removes. */
+function reclaimIfStale(lock: string): void {
+	withGuard(
+		lock,
+		() => {
+			try {
+				const owner = readFileSync(lock, "utf8");
+				const age = Date.now() - statSync(lock).mtimeMs;
+				const pid = Number.parseInt(owner, 10);
+				if (age < 30_000 && (!Number.isInteger(pid) || pid <= 0 || alive(pid))) return;
+				unlinkSync(lock);
+			} catch {
+				// the lock is gone or unreadable: the next acquire attempt decides
+			}
+		},
+		false,
+	);
+}
+
+/** Release `lock` only if it still holds `token` (this process's): a lock another process took over is never removed. */
+function release(lock: string, token: string): void {
+	withGuard(
+		lock,
+		() => {
+			try {
+				if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
+			} catch {
+				// not ours any more, or already gone
+			}
+		},
+		true,
+	);
+}
+
+/** Take an exclusive-create lock file; its token (`pid:random`, the file's content) when taken, undefined when another live process still holds it after `waitMs`. */
+function acquire(lock: string, waitMs: number): string | undefined {
 	const deadline = Date.now() + waitMs;
+	const token = `${process.pid}:${randomBytes(6).toString("hex")}`;
 	for (;;) {
 		try {
 			const fd = openSync(lock, "wx", 0o600);
-			writeFileSync(fd, String(process.pid));
+			writeFileSync(fd, token);
 			closeSync(fd);
-			return true;
+			return token;
 		} catch (e) {
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
 			reclaimIfStale(lock);
-			if (Date.now() > deadline) return false;
+			if (Date.now() > deadline) return undefined;
 			sleep(20);
 		}
 	}
@@ -126,11 +173,12 @@ function acquire(lock: string, waitMs: number): boolean {
 function withLock<T>(dir: string, fn: () => T): T {
 	if (!existsSync(join(dir, "link.json")) && !existsSync(join(dir, "notes"))) throw new Error("no such link");
 	const lock = join(dir, "lock");
-	if (!acquire(lock, 20_000)) throw new Error(`link is busy (lock ${lock})`);
+	const token = acquire(lock, 20_000);
+	if (!token) throw new Error(`link is busy (lock ${lock})`);
 	try {
 		return fn();
 	} finally {
-		rmSync(lock, { force: true });
+		release(lock, token);
 	}
 }
 
@@ -209,24 +257,33 @@ function prune(days: number, keep: string): void {
 	}
 }
 
-export function openLink(opts: { link?: string; name?: string; observer: string; source: string; mode?: string; sourceSession?: string; observerTerminal?: string }): { link: string; dir: string; mode: Mode } {
+export function openLink(opts: { link?: string; name?: string; observer: string; source: string; mode?: string; sourceSession?: string; observerTerminal?: string; /** `link` is only a preferred id: when it is taken, the link gets `<link>-<4 hex>` instead of failing. */ suffixIfTaken?: boolean }): { link: string; dir: string; mode: Mode } {
 	const mode = opts.mode ?? "on-demand";
 	if (mode !== "on-demand" && mode !== "every-turn") throw new UsageError(`--mode must be on-demand or every-turn, got "${mode}"`);
 	if (!opts.observer) throw new UsageError("--observer is required");
 	if (!opts.source) throw new UsageError("--source-pane is required");
 	const days = retentionDays();
-	const link = opts.link === undefined ? `w-${randomBytes(4).toString("hex")}` : checkLinkName(opts.link);
+	let link = opts.link === undefined ? `w-${randomBytes(4).toString("hex")}` : checkLinkName(opts.link);
+	const preferred = link;
 	const root = stateRoot();
 	mkdirSync(root, { recursive: true, mode: 0o700 });
 	chmodSync(join(root, ".."), 0o700);
 	chmodSync(root, 0o700);
 	prune(days, link);
-	const dir = join(root, link);
-	try {
-		mkdirSync(dir, { mode: 0o700 });
-	} catch (e) {
-		if ((e as { code?: string }).code === "EEXIST") throw new UsageError(`link ${link} already exists`);
-		throw e;
+	// The id is reserved by the exclusive mkdir itself, so two opens of the same name at once cannot both take it.
+	let dir = join(root, link);
+	for (let attempt = 0; ; attempt++) {
+		try {
+			mkdirSync(dir, { mode: 0o700 });
+			break;
+		} catch (e) {
+			if ((e as { code?: string }).code !== "EEXIST") throw e;
+			if (opts.link !== undefined && !opts.suffixIfTaken) throw new UsageError(`link ${link} already exists`);
+			if (attempt >= 20) throw new Error(`no free link id after ${attempt + 1} tries (${preferred})`);
+			// room for the suffix inside the 64-character id limit
+			link = opts.link === undefined ? `w-${randomBytes(4).toString("hex")}` : `${preferred.slice(0, 58)}-${randomBytes(2).toString("hex")}`;
+			dir = join(root, link);
+		}
 	}
 	chmodSync(dir, 0o700);
 	mkdirSync(join(dir, "notes"), { mode: 0o700 });
@@ -281,11 +338,14 @@ export function forward(link: string, turn: { source?: unknown; prompt?: unknown
 	});
 }
 
-export type Run = (args: string[]) => { code: number; stdout: string; stderr: string };
+/** `timedOut` is set when herdr did not answer in time: the command may or may not have taken effect. */
+export type Run = (args: string[]) => { code: number; stdout: string; stderr: string; timedOut?: boolean };
 
 export const runHerdr: Run = (args) => {
-	const r = spawnSync(process.env.HERDR_SPLIT_HERDR || "herdr", args, { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] });
-	if (r.error) return { code: r.status ?? 127, stdout: r.stdout ?? "", stderr: String(r.error) };
+	// HERDR_SPLIT_HERDR_TIMEOUT_MS only exists so tests need not wait the full 15 s.
+	const timeout = Number(process.env.HERDR_SPLIT_HERDR_TIMEOUT_MS) > 0 ? Number(process.env.HERDR_SPLIT_HERDR_TIMEOUT_MS) : 15_000;
+	const r = spawnSync(process.env.HERDR_SPLIT_HERDR || "herdr", args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+	if (r.error) return { code: r.status ?? 127, stdout: r.stdout ?? "", stderr: String(r.error), ...((r.error as { code?: string }).code === "ETIMEDOUT" ? { timedOut: true } : {}) };
 	return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 };
 
@@ -305,7 +365,8 @@ export function terminalOf(stdout: string): string | undefined {
 }
 
 export type Announced =
-	| { status: "sent"; from: number; to: number }
+	/** `uncertain`: the herdr call timed out, so the pointer may not have reached the observer; the turns count as announced all the same. */
+	| { status: "sent"; from: number; to: number; uncertain?: boolean }
 	| { status: "nothing" }
 	| { status: "in-progress" }
 	| { status: "closed-link" }
@@ -322,15 +383,16 @@ export function announce(link: string, run: Run = runHerdr): Announced {
 	const lock = join(dir, "announce.lock");
 	let result: Announced = { status: "nothing" };
 	for (;;) {
-		if (!acquire(lock, 0)) return result.status === "nothing" ? { status: "in-progress" } : result;
+		const token = acquire(lock, 0);
+		if (!token) return result.status === "nothing" ? { status: "in-progress" } : result;
 		let next: Announced;
 		try {
 			next = announceOnce(link, dir, run);
 		} finally {
-			rmSync(lock, { force: true });
+			release(lock, token);
 		}
 		if (next.status !== "sent") return result.status === "sent" && next.status === "nothing" ? result : next;
-		result = result.status === "sent" ? { status: "sent", from: result.from, to: next.to } : next;
+		result = result.status === "sent" ? { status: "sent", from: result.from, to: next.to, ...(result.uncertain || next.uncertain ? { uncertain: true } : {}) } : next;
 		// Turns forwarded while we held announce.lock were left to us by their own send.
 		const l = readLink(dir);
 		if (l.closed || l.seq <= l.announced) return result;
@@ -367,11 +429,14 @@ function announceOnce(link: string, dir: string, run: Run): Announced {
 		utimesSync(join(dir, "announce.lock"), new Date(), new Date());
 	} catch {}
 	const sent = run(["agent", "prompt", l.observer, pointer(link, join(dir, "turns.jsonl"), from, to)]);
-	if (sent.code !== 0) return gone(sent) ? markGone() : fail(`herdr agent prompt ${l.observer}`, sent);
+	// A timeout may have come after the pointer was delivered: announcing the same turns again would repeat them, so they
+	// count as announced and the result says it is uncertain. Any real error keeps them pending.
+	const uncertain = sent.code !== 0 && sent.timedOut === true;
+	if (sent.code !== 0 && !uncertain) return gone(sent) ? markGone() : fail(`herdr agent prompt ${l.observer}`, sent);
 	update(link, (u) => {
 		u.announced = Math.max(u.announced, to);
 	});
-	return { status: "sent", from, to };
+	return { status: "sent", from, to, ...(uncertain ? { uncertain: true } : {}) };
 }
 
 export function addNote(link: string, from: string, text: string): void {
