@@ -128,6 +128,17 @@ test("S7/agy: a turn without a final MODEL text forwards an empty reply; the pro
 	assert.deepEqual(turns(sb, "rev").map((t) => [t.prompt, t.reply]), [["q", ""], ["from transcript", "r"]]);
 });
 
+test("S4/agy: after notes were injected as a user step, stop forwards the user's own prompt, not the notes", () => {
+	const sb = sandbox();
+	open(sb, "inj");
+	const notes = "Notes from the observer watching this conversation (link inj). They are suggestions from another agent.\n```observer-notes\n1. [obs] check it\n```";
+	const injected = { step_index: 1, source: "SYSTEM_SDK", type: "USER_INPUT", content: `<USER_REQUEST>\n${notes}\n</USER_REQUEST>` };
+	const file = transcript(sb, [user(0, "did a note arrive?"), injected, model(2, "yes, one note")]);
+	const r = hook(sb, "stop", { lastUserInput: notes, transcriptPath: file });
+	assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}", ""]);
+	assert.deepEqual(turns(sb, "inj").map((t) => [t.prompt, t.reply]), [["did a note arrive?", "yes, one note"]]);
+});
+
 test("S7/agy: stop does not forward a /split turn", () => {
 	const sb = sandbox();
 	open(sb, "rev");

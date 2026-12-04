@@ -166,6 +166,8 @@ export function agyUserText(content: unknown): string {
 function agyEntry(row: Record<string, unknown>): PathEntry {
 	const id = String(row.step_index);
 	const content = typeof row.content === "string" ? row.content : "";
+	// A USER_INPUT a hook injected (source SYSTEM_SDK, e.g. observer notes) is not something the user typed.
+	if (row.type === "USER_INPUT" && row.source !== undefined && row.source !== "USER_EXPLICIT") return { id, role: "other", prompt: false, text: "", toolCalls: [], raw: row };
 	if (row.type === "USER_INPUT") {
 		const text = agyUserText(content);
 		return { id, role: "user", prompt: text.length > 0 && !isSplitInvocation(text), text, toolCalls: [], raw: row };

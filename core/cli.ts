@@ -501,11 +501,16 @@ async function watchHook(source: string | undefined, event: string | undefined):
 	return 0;
 }
 
-/** The prompt of the turn an agy hook runs in: `lastUserInput` (plain), else the last user step of the transcript. */
+/**
+ * The prompt of the turn an agy hook runs in: `lastUserInput` (plain), else the last user step of the transcript.
+ * After `pre` injected notes as a user step, `lastUserInput` is that injected text, so the transcript's last step the
+ * user typed wins then.
+ */
 function agyPrompt(input: { lastUserInput?: unknown; transcriptPath?: unknown }): string {
-	if (typeof input.lastUserInput === "string") return agyUserText(input.lastUserInput);
-	if (typeof input.transcriptPath !== "string") return "";
-	return readSession("agy", input.transcriptPath).path.findLast((e) => e.role === "user")?.text ?? "";
+	const typed = () => (typeof input.transcriptPath === "string" ? (readSession("agy", input.transcriptPath).path.findLast((e) => e.role === "user")?.text ?? "") : "");
+	if (typeof input.lastUserInput !== "string") return typed();
+	const last = agyUserText(input.lastUserInput);
+	return last.startsWith("Notes from the observer watching this conversation") ? typed() : last;
 }
 
 /**
