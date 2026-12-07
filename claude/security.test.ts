@@ -24,8 +24,8 @@ test("allowed-tools stays minimal: only the split command", () => {
 	assert.equal([...doc.matchAll(/^allowed-tools:/gm)].length, 1);
 });
 
-test("the usage hint documents the prompt, --watch, send, unwatch and the file names the transcript flag", () => {
-	assert.match(doc, /^argument-hint: <agent\|role> \[<role>\] \[--name <name>\] \[--watch\[=every-turn\]\] \[<prompt>\] \| send \[<name>\] \| unwatch \[<name>\]$/m);
+test("the usage hint documents the prompt, --from, --watch, send, unwatch and the file names the transcript flag", () => {
+	assert.match(doc, /^argument-hint: <agent\|role> \[<role>\] \[--name <name>\] \[--from\] \[--watch\[=every-turn\]\] \[<prompt>\] \| send \[<name>\] \| unwatch \[<name>\]$/m);
 	assert.match(doc, /reads the arguments from this conversation's transcript/);
 	assert.doesNotMatch(doc, /claude\|gentle|gentle\|pi|pi\|codex/);
 });

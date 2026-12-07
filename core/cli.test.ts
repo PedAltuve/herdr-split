@@ -130,7 +130,7 @@ test("split: claude session id is resolved and the picker runs in the new pane",
 	mkdirSync(join(claudeHome, "projects", "-repo"), { recursive: true });
 	const file = join(claudeHome, "projects", "-repo", "sid.jsonl");
 	writeFileSync(file, jsonl([{ type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: "/repo", message: { role: "user", content: "hi" } }]));
-	const res = spawnSync(BIN, ["split", "--agent", "gentle", "--source-kind", "claude", "--session-id", "sid"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--agent", "gentle", "--pick", "--source-kind", "claude", "--session-id", "sid"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
 	const run = sb.readCalls().find((c) => c[1] === "run")!;
@@ -334,7 +334,7 @@ test("split: the resolved agent, role and name go single-quoted to the picker an
 	const claudeHome = join(sb.dir, "claude");
 	mkdirSync(join(claudeHome, "projects", "-repo"), { recursive: true });
 	writeFileSync(join(claudeHome, "projects", "-repo", "sid.jsonl"), jsonl([{ type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: "/repo", message: { role: "user", content: "hi" } }]));
-	const res = spawnSync(BIN, ["split", "--agent", "judge", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--agent", "judge", "--pick", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
 	const calls = sb.readCalls();
@@ -359,7 +359,7 @@ test("pick: names the agent after readiness and submits the role notice", async 
 	// pick runs the agent in the session's cwd, which must exist.
 	const session = piSession(sb.dir);
 	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--role", "judge", "--name", "reviewer", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "gentle-shell"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["pick", "--pick", "--agent", "codex", "--role", "judge", "--name", "reviewer", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "gentle-shell"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.equal(run[2], "w1:p1");
@@ -460,7 +460,7 @@ const hi = { type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: "
 const fromTranscript = (sb: ReturnType<typeof sandbox>, rows: unknown[], ...extra: string[]) =>
 	spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript", ...extra], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome(sb, rows) }, encoding: "utf8" });
 
-const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: claude|codex|gentle|pi; roles: judge)";
+const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: claude|codex|gentle|pi; roles: judge)";
 
 const NOT_SPLIT = "The last user message in the Claude Code transcript is not a /split invocation";
 
@@ -546,7 +546,7 @@ test("S4: pick --prompt submits the prompt in the notice", async () => {
 	writeFileSync(join(bindir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	const session = piSession(sb.dir);
 	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "gentle-shell", "--prompt", "do something"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["pick", "--pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "gentle-shell", "--prompt", "do something"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.match(run[3]!, /to act on now: do something$/);
@@ -554,14 +554,14 @@ test("S4: pick --prompt submits the prompt in the notice", async () => {
 
 test("S3: --args-from-transcript reads the last /split of the Claude transcript (string content)", () => {
 	const sb = sandbox();
-	const rows = [hi, slashEntry("s1", "u", "pi old prompt"), slashEntry("s2", "s1", "gentle judge --name rev only review PR 4")];
+	const rows = [hi, slashEntry("s1", "u", "pi old prompt"), slashEntry("s2", "s1", "gentle judge --from --name rev only review PR 4")];
 	const res = fromTranscript(sb, rows);
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stderr, "");
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
 	const calls = sb.readCalls();
 	assert.deepEqual(calls[2], ["pane", "rename", "w1:p7", "rev"]);
-	assert.match(calls[3]![3]!, /'pick' '--agent' 'gentle' '--role' 'judge' '--name' 'rev' '--source-kind' 'claude' .* '--source-agent' 'claude' '--prompt-file' '[^']+'$/);
+	assert.match(calls[3]![3]!, /'pick' '--agent' 'gentle' '--role' 'judge' '--name' 'rev' '--source-kind' 'claude' .* '--source-agent' 'claude' '--pick' '--prompt-file' '[^']+'$/);
 });
 
 test("S3: --args-from-transcript reads content-array transcripts too", () => {
@@ -573,7 +573,7 @@ test("S3: --args-from-transcript reads content-array transcripts too", () => {
 
 test("S3: --args-from-transcript with a plain /split gentle behaves as before (no prompt, no name)", () => {
 	const sb = sandbox();
-	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle")]);
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --from")]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
 	assert.deepEqual(sb.readCalls().map((c) => c.slice(0, 2).join(" ")), ["pane layout", "pane split", "pane run"]);
@@ -617,7 +617,7 @@ test("S3: a transcript without a /split entry, or --args-from-transcript with ex
 	assert.equal(none.stderr, `herdr-split: ${NOT_SPLIT}\nherdr-split: usage: ${SLASH}\n`);
 	const mixed = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle")], "--agent", "pi");
 	assert.equal(mixed.status, 2);
-	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name or --prompt\n");
+	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --prompt or --pick\n");
 	const pi = spawnSync(BIN, ["split", "--source-kind", "pi", "--session", piSession(sb.dir), "--args-from-transcript"], { env: sb.env, encoding: "utf8" });
 	assert.equal(pi.status, 2);
 	assert.equal(pi.stderr, "herdr-split: --args-from-transcript needs --source-kind claude or agy\n");
@@ -1000,12 +1000,12 @@ test("S1: roles shows a role's watch mode as a fifth field only when it sets one
 
 test("S1/S7: Claude /split --watch opens a link named after the split: observer = new pane, source = the Claude pane", () => {
 	const sb = sandbox();
-	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --name rev --watch")]);
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle --name rev --from --watch")]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stderr, "");
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
 	assert.deepEqual(watchList(sb).map((l: Record<string, unknown>) => [l.link, l.name, l.observer, l.source, l.mode]), [["rev", "rev", "w1:p7", "w1:p1", "on-demand"]]);
-	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--source-agent' 'claude' '--watch' 'on-demand'/);
+	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--source-agent' 'claude' '--pick' '--watch' 'on-demand'/);
 });
 
 test("S1/S7: --watch=every-turn and a role's watch: work from Claude; the flag wins", () => {
@@ -1044,7 +1044,7 @@ test("S1: a link that cannot be opened is reported and the Claude split still st
 	const sb = sandbox();
 	const blocker = join(sb.dir, "blocker");
 	writeFileSync(blocker, "x");
-	const res = spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, XDG_STATE_HOME: blocker, CLAUDE_CONFIG_DIR: claudeHome(sb, [hi, slashEntry("s1", "u", "gentle --watch")]) }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript"], { env: { ...sb.env, XDG_STATE_HOME: blocker, CLAUDE_CONFIG_DIR: claudeHome(sb, [hi, slashEntry("s1", "u", "gentle --from --watch")]) }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	assert.match(res.stderr, /^herdr-split: could not open the watch link: /);
 	assert.match(res.stdout, /^herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose\. The watch link could not be opened: \S.*\n$/);
@@ -1061,7 +1061,7 @@ test("S1: pick --watch tells the new agent it is watching", async () => {
 	// pick runs in the observer pane (w1:p7), whose link `split` opened.
 	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
 	assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
+	const res = spawnSync(BIN, ["pick", "--pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.match(run[3]!, /You are watching the source conversation/);
@@ -1077,7 +1077,7 @@ function pickIn(sb: ReturnType<typeof sandbox>, opts: { fzf?: string; codexExit?
 	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.dir)}`));
 	const env = { ...sb.env, HERDR_PANE_ID: "w1:p7", PATH: `${bindir}:${process.env.PATH}` };
 	if (opts.link !== false) assert.equal(spawnSync(BIN, ["watch", "open", "--link", "rev", "--observer", "w1:p7", "--source-pane", "w1:p1"], { env, encoding: "utf8" }).status, 0);
-	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", ...(opts.watch === false ? [] : ["--watch", "on-demand"])], { env, encoding: "utf8" });
+	const res = spawnSync(BIN, ["pick", "--pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "claude", ...(opts.watch === false ? [] : ["--watch", "on-demand"])], { env, encoding: "utf8" });
 	const closed = () => (existsSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json")) ? JSON.parse(readFileSync(join(sb.dir, "state", "herdr-split", "watch", "rev", "link.json"), "utf8")).closed : undefined);
 	return { res, closed };
 }
@@ -1207,24 +1207,24 @@ const fromAgy = (sb: ReturnType<typeof sandbox>, rows: unknown[], extra: string[
 
 test("S7/agy: /split from agy parses the typed line from the transcript and opens the picker pane", () => {
 	const sb = sandbox();
-	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split gentle --name rev --watch")]);
+	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split gentle --name rev --from --watch")]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stderr, "");
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
 	const file = join(sb.dir, "brain", "conv-1", ".system_generated", "logs", "transcript.jsonl");
 	const run = sb.readCalls().find((c) => c[1] === "run")![3]!;
-	assert.ok(run.includes(`'--source-kind' 'agy' '--session' '${file}' '--source-pane' 'w1:p1' '--source-agent' 'agy' '--watch' 'on-demand'`), run);
+	assert.ok(run.includes(`'--source-kind' 'agy' '--session' '${file}' '--source-pane' 'w1:p1' '--source-agent' 'agy' '--pick' '--watch' 'on-demand'`), run);
 	assert.deepEqual(watchList(sb).map((l: Record<string, unknown>) => [l.link, l.observer, l.source, l.mode]), [["rev", "w1:p7", "w1:p1", "on-demand"]]);
 });
 
 test("S1/agy: text the model adds to the command is ignored; the transcript line decides", () => {
 	const sb = sandbox();
-	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split pi --name critic review this")], ["echo", "PWNED", "claude"]);
+	const res = fromAgy(sb, [...agyHi, agyUserStep(2, "/split pi --name critic --from review this")], ["echo", "PWNED", "claude"]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'pick' '--agent' 'pi' '--name' 'critic' '--source-kind' 'agy'/);
 	const refused = fromAgy(sandbox(), agyHi, ["--agent", "claude"]);
 	assert.equal(refused.status, 2);
-	assert.match(refused.stderr, /^herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name or --prompt\n$/);
+	assert.match(refused.stderr, /^herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --prompt or --pick\n$/);
 });
 
 test("S1/agy: the last user step must be the /split; an older /split or no /split is refused with the usage", () => {
@@ -1291,7 +1291,7 @@ test("agy: pick gives every target the transcript notice path (agy cannot be bra
 	const rows = [{ ...agyHi[0] }, agyHi[1], agyUserStep(2, "/split claude")];
 	const brain = agyBrain(sb, rows);
 	const file = join(brain, "conv-1", ".system_generated", "logs", "transcript.jsonl");
-	const res = spawnSync(BIN, ["pick", "--agent", "claude", "--source-kind", "agy", "--session", file, "--source-pane", "w1:p1", "--source-agent", "agy"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["pick", "--pick", "--agent", "claude", "--source-kind", "agy", "--session", file, "--source-pane", "w1:p1", "--source-agent", "agy"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	const run = await until(() => runs(sb)[0]);
 	assert.match(run[3]!, /\(agy\)\. Read the transcript at \S+-agy-transcript\.md first/);
@@ -1328,7 +1328,7 @@ test("S1 followup: --watch=<mode> on launch still opens the link for a project r
 test("S1 followup: Claude /split with a project role opens no link without --watch; a bare --watch takes the role's mode; --watch=<mode> wins", () => {
 	const sb = sandbox();
 	const root = projectWith(sb, { "obs.md": OBS });
-	const none = fromTranscriptIn(sb, root, "obs");
+	const none = fromTranscriptIn(sb, root, "obs --from");
 	assert.equal(none.status, 0, none.stderr);
 	assert.equal(none.stderr, "");
 	assert.equal(none.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose.\n");
@@ -1336,7 +1336,7 @@ test("S1 followup: Claude /split with a project role opens no link without --wat
 	assert.doesNotMatch(sb.readCalls().find((c) => c[1] === "run")![3]!, /--watch/);
 	const bare = sandbox();
 	const bareRoot = projectWith(bare, { "obs.md": OBS });
-	const r = fromTranscriptIn(bare, bareRoot, "obs --watch");
+	const r = fromTranscriptIn(bare, bareRoot, "obs --from --watch");
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(r.stdout, "herdr-split: pick the branch point in pane w1:p7; claude starts there after you choose. Watching (every-turn): each finished turn is announced; /split unwatch obs stops it.\n");
 	assert.deepEqual(watchList(bare).map((l: { link: string; mode: string }) => [l.link, l.mode]), [["obs", "every-turn"]]);
@@ -1451,7 +1451,7 @@ const linkRecord = (sb: ReturnType<typeof sandbox>, link: string) => JSON.parse(
 test("S23: split reserves the link before the pane and passes its id to pick; the record names the observer", () => {
 	const sb = sandbox();
 	const env = splitWatchEnv(sb, "printf '1\\t1. hi\\n'");
-	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand", "--pick"], { env, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
 	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'--watch' 'on-demand' '--link' 'rev'$/);
@@ -1464,7 +1464,7 @@ test("S23: a pick that is cancelled before split has bound the link still closes
 	const sb = sandbox();
 	const env = splitWatchEnv(sb, "exit 130");
 	// The stub runs the pick to its end inside `pane run`, so the pick ends before split goes on.
-	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand", "--pick"], { env: { ...env, FAKE_RUN_PANE_RUN: "1" }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	// #24 S6: split never says "Watching" for the link the pick already closed
 	assert.equal(res.stdout, "herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose. The watch link was closed before it was bound (the pick ended first).\n");
@@ -1484,7 +1484,7 @@ test("S23: a pick that starts its agent after split bound the link says it is wa
 		`node -e 'const fs = require("fs"); const observer = () => JSON.parse(fs.readFileSync(${JSON.stringify(record)}, "utf8")).observer; fs.writeFileSync(${JSON.stringify(atFzf)}, JSON.stringify(observer())); const end = Date.now() + 10000; while (!observer() && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);'
 printf '1\\t1. hi\\n'`,
 	);
-	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"], { env: { ...env, FAKE_PANE_RUN_UNTIL: atFzf }, encoding: "utf8" });
+	const res = spawnSync(BIN, ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand", "--pick"], { env: { ...env, FAKE_PANE_RUN_UNTIL: atFzf }, encoding: "utf8" });
 	assert.equal(res.status, 0, res.stderr);
 	assert.match(res.stdout, / Watching \(on-demand\): /);
 	// the picker reached fzf before the observer was bound
@@ -1498,7 +1498,7 @@ printf '1\\t1. hi\\n'`,
 
 // ---- issue #24 S2: the reserved link is removed when the pane cannot be opened or the observer cannot be bound ----
 
-const splitArgs = ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand"];
+const splitArgs = ["split", "--agent", "codex", "--name", "rev", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--watch", "on-demand", "--pick"];
 const watchRoot = (sb: ReturnType<typeof sandbox>) => join(sb.dir, "state", "herdr-split", "watch");
 
 test("#24 S2: a pane that cannot be opened leaves no reserved link directory", () => {
@@ -1521,4 +1521,84 @@ test("#24 S2: an observer that cannot be bound removes the reserved link; split 
 	assert.match(res.stdout, /^herdr-split: pick the branch point in pane w1:p7; codex starts there after you choose\. The watch link could not be opened: .+\n$/);
 	assert.deepEqual(readdirSync(watchRoot(sb)), []);
 	assert.deepEqual(watchList(sb), []);
+});
+
+// ---- split-from S4/S5: the branch point is the last message unless --pick ----
+
+/** A pick of a two-turn Pi session with an fzf that records it was called and exits 99; codex records that it ran. */
+function pickWithoutFzf(sb: ReturnType<typeof sandbox>, ...extra: string[]) {
+	const bindir = join(sb.dir, "bin");
+	mkdirSync(bindir, { recursive: true });
+	const fzfCalled = join(sb.dir, "fzf-called");
+	const codexRan = join(sb.dir, "codex-ran");
+	writeFileSync(join(bindir, "fzf"), `#!/bin/sh\ntouch ${fzfCalled}\nexit 99\n`, { mode: 0o755 });
+	writeFileSync(join(bindir, "codex"), `#!/bin/sh\ntouch ${codexRan}\nexit 0\n`, { mode: 0o755 });
+	const session = join(sb.dir, "two.jsonl");
+	writeFileSync(session, jsonl([
+		{ type: "session", id: "s", cwd: sb.dir },
+		{ type: "message", id: "u1", parentId: null, message: { role: "user", content: "first prompt" } },
+		{ type: "message", id: "a1", parentId: "u1", message: { role: "assistant", content: "first answer" } },
+		{ type: "message", id: "u2", parentId: "a1", message: { role: "user", content: "second prompt" } },
+		{ type: "message", id: "a2", parentId: "u2", message: { role: "assistant", content: "second answer" } },
+	]));
+	const res = spawnSync(BIN, ["pick", "--agent", "codex", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "gentle-shell", ...extra], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	return { res, fzfCalled: existsSync(fzfCalled), codexRan: existsSync(codexRan) };
+}
+
+test("split-from S4: pick without --pick uses the last turn, never calls fzf and runs the agent", async () => {
+	const sb = sandbox();
+	const { res, fzfCalled, codexRan } = pickWithoutFzf(sb);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(fzfCalled, false);
+	assert.equal(codexRan, true);
+	const run = await until(() => runs(sb)[0]);
+	const transcript = run[3]!.match(/transcript at (\S+) first/)![1]!;
+	assert.match(readFileSync(transcript, "utf8"), /second prompt[\s\S]*second answer/);
+});
+
+test("split-from S4 preserve: pick --pick still asks fzf and cancels with 130", () => {
+	const sb = sandbox();
+	const { res, fzfCalled, codexRan } = pickWithoutFzf(sb, "--pick");
+	assert.equal(fzfCalled, true);
+	assert.equal(codexRan, false);
+	assert.equal(res.status, 130);
+});
+
+test("split-from S4: split passes --pick to pick only when given, directly and from /split --from", () => {
+	const plain = sandbox();
+	assert.equal(spawnSync(BIN, ["split", "--agent", "gentle", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...plain.env, CLAUDE_CONFIG_DIR: claudeHome(plain, [hi]) }, encoding: "utf8" }).status, 0);
+	assert.doesNotMatch(plain.readCalls().find((c) => c[1] === "run")![3]!, /--pick/);
+
+	const picked = sandbox();
+	assert.equal(spawnSync(BIN, ["split", "--agent", "gentle", "--pick", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...picked.env, CLAUDE_CONFIG_DIR: claudeHome(picked, [hi]) }, encoding: "utf8" }).status, 0);
+	assert.match(picked.readCalls().find((c) => c[1] === "run")![3]!, /'--source-agent' 'claude' '--pick'/);
+
+	const noFrom = sandbox();
+	assert.equal(fromTranscript(noFrom, [hi, slashEntry("s1", "u", "gentle")]).status, 0);
+	assert.doesNotMatch(noFrom.readCalls().find((c) => c[1] === "run")![3]!, /--pick/);
+
+	const from = sandbox();
+	assert.equal(fromTranscript(from, [hi, slashEntry("s1", "u", "gentle --from")]).status, 0);
+	assert.match(from.readCalls().find((c) => c[1] === "run")![3]!, /'--source-agent' 'claude' '--pick'/);
+});
+
+test("split-from S5: split says where the agent starts, or that the user picks", () => {
+	const plain = sandbox();
+	const a = spawnSync(BIN, ["split", "--agent", "gentle", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...plain.env, CLAUDE_CONFIG_DIR: claudeHome(plain, [hi]) }, encoding: "utf8" });
+	assert.equal(a.stdout, "herdr-split: gentle starts in pane w1:p7, branched after the last message.\n");
+	const picked = sandbox();
+	const b = spawnSync(BIN, ["split", "--agent", "gentle", "--pick", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...picked.env, CLAUDE_CONFIG_DIR: claudeHome(picked, [hi]) }, encoding: "utf8" });
+	assert.equal(b.stdout, "herdr-split: pick the branch point in pane w1:p7; gentle starts there after you choose.\n");
+	const watched = sandbox();
+	const c = spawnSync(BIN, ["split", "--agent", "gentle", "--name", "rev", "--watch", "on-demand", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude"], { env: { ...watched.env, CLAUDE_CONFIG_DIR: claudeHome(watched, [hi]) }, encoding: "utf8" });
+	assert.equal(c.stdout, "herdr-split: gentle starts in pane w1:p7, branched after the last message. Watching (on-demand): /split send rev announces the new turns; /split unwatch rev stops it.\n");
+});
+
+test("split-from S4: --args-from-transcript combined with --pick exits 2 before any pane", () => {
+	const sb = sandbox();
+	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle")], "--pick");
+	assert.equal(res.status, 2);
+	assert.equal(res.stdout, "");
+	assert.equal(res.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --prompt or --pick\n");
+	assert.deepEqual(sb.readCalls(), []);
 });

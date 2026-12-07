@@ -89,3 +89,18 @@ test("S1 preserve: --name still parses next to the other options", () => {
 	assert.deepEqual(parse("gentle --name=rev --watch"), { agent: "gentle", name: "rev", watch: "on-demand", bare: true });
 	fails("gentle --name a --name b", "--name can be given only once");
 });
+
+test("--from: choose the branch point; read only before the prompt, like --name and --watch", () => {
+	assert.deepEqual(parse("gentle"), { agent: "gentle" });
+	assert.deepEqual(parse("gentle --from"), { agent: "gentle", from: true });
+	assert.deepEqual(parse("--from judge"), { agent: "judge", from: true });
+	assert.deepEqual(parse("gentle judge --from --name rev --watch only PR 4"), { agent: "gentle", role: "judge", from: true, name: "rev", watch: "on-demand", bare: true, prompt: "only PR 4" });
+	// from the first prompt word on it is literal text
+	assert.deepEqual(parse("gentle fix --from"), { agent: "gentle", prompt: "fix --from" });
+});
+
+test("--from given twice or with a value is a UsageError", () => {
+	fails("gentle --from --from", "--from can be given only once");
+	fails("gentle --from=3", "--from takes no value");
+	fails("gentle --from=", "--from takes no value");
+});

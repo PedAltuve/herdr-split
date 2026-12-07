@@ -182,12 +182,16 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 			deps.notify("This conversation has no messages to branch from yet.", "info");
 			return;
 		}
-		const labels = turns.map((t) => `${t.index}. ${t.prompt}`).reverse();
-		const choice = await deps.select("Branch after which message? The branch keeps it and everything before it.", labels);
-		const turn = choice === undefined ? undefined : turns[labels.length - 1 - labels.indexOf(choice)];
-		if (!turn) {
-			deps.notify("Split cancelled.", "info");
-			return;
+		let turn = turns[turns.length - 1]!;
+		if (parsed.from) {
+			const labels = turns.map((t) => `${t.index}. ${t.prompt}`).reverse();
+			const choice = await deps.select("Branch after which message? The branch keeps it and everything before it.", labels);
+			const chosen = choice === undefined ? undefined : turns[labels.length - 1 - labels.indexOf(choice)];
+			if (!chosen) {
+				deps.notify("Split cancelled.", "info");
+				return;
+			}
+			turn = chosen;
 		}
 
 		const launchArgs = ["launch", "--agent", first, ...(parsed.role ? ["--role", parsed.role] : []), "--source-kind", "pi", "--session", deps.sessionFile, "--cut", turn.cutId];

@@ -18,9 +18,10 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	role: { value: "<name>", description: "Role for the new split: its prompt tells the agent what to do. Without an agent, the role's agent (else the source agent) is used." },
 	name: { value: "<name>", description: "Name of the split: labels the pane and the agent, and the notice tells the agent. Must match ^[a-z][a-z0-9_-]{0,31}$." },
 	watch: { value: "on-demand|every-turn", description: "Make the new split observe this conversation (a watch link): turns are announced to it on `/split send` (on-demand) or after every finished turn (every-turn). Wins over a role's `watch:`." },
+	pick: { description: "Choose the branch point with fzf in the new pane (the CLI counterpart of `/split --from`); without it the split branches after the last message." },
 	prompt: { value: "<text>", description: "Instruction for the new agent to act on now, sent with the split notice. One line (whitespace collapsed), at most 4000 characters." },
 	"prompt-file": { value: "<file>", description: "Internal: read the prompt from this file and delete it (how split hands the prompt to pick without typing it into a shell)." },
-	"args-from-transcript": { description: "Read the /split arguments (agent, role, --name, prompt) from the last /split in the agy or Claude Code transcript instead of --agent/--role/--name/--prompt; invalid or empty arguments print the /split usage and exit 2." },
+	"args-from-transcript": { description: "Read the /split arguments (agent, role, --name, --from, prompt) from the last /split in the agy or Claude Code transcript instead of --agent/--role/--name/--prompt; invalid or empty arguments print the /split usage and exit 2." },
 	"source-kind": { value: "pi|claude|agy", description: "Session format of the conversation being split." },
 	session: { value: "<file>", description: "Session file of the conversation being split." },
 	"session-id": { value: "<id>", description: "Claude Code session id (file under ~/.claude/projects) or agy conversation id (file under ~/.gemini/antigravity-cli/brain)." },
@@ -88,11 +89,11 @@ export const COMMANDS: CommandDoc[] = [
 		name: "split",
 		synopsis: [
 			"herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude|agy",
-			"                   (--session <file> | --session-id <id>) [--name <name>] [--prompt <text>]",
+			"                   (--session <file> | --session-id <id>) [--pick] [--name <name>] [--prompt <text>]",
 			"                   [--source-agent <name>] [--ratio 0.5] [--no-focus]",
 		],
-		summary: "Split and pick the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).",
-		options: [{ name: "agent" }, { name: "source-kind", required: true }, { name: "session" }, { name: "session-id" }, { name: "args-from-transcript" }, ...SPLIT_OPTIONS],
+		summary: "Split after the last message, or with --pick choose the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).",
+		options: [{ name: "agent" }, { name: "source-kind", required: true }, { name: "session" }, { name: "session-id" }, { name: "args-from-transcript" }, { name: "pick" }, ...SPLIT_OPTIONS],
 		hidden: ["source-pane", "watch"],
 	},
 	{ name: "agents", synopsis: ["herdr-split agents"], summary: "List the known agents and the command each one runs.", options: [] },
@@ -109,7 +110,7 @@ export const COMMANDS: CommandDoc[] = [
 		summary: "Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.",
 		options: [{ name: "link", required: true }, { name: "from", required: true }, { name: "text", required: true }],
 	},
-	{ name: "pick", synopsis: [], summary: "Choose the branch point with fzf, then start the agent.", options: [{ name: "agent" }, { name: "source-kind" }, { name: "session" }, { name: "source-pane" }, { name: "source-agent" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }, { name: "watch" }, { name: "link" }], internal: true },
+	{ name: "pick", synopsis: [], summary: "Start the agent at the last message, or with --pick choose the branch point with fzf first.", options: [{ name: "agent" }, { name: "source-kind" }, { name: "session" }, { name: "source-pane" }, { name: "source-agent" }, { name: "pick" }, { name: "role" }, { name: "name" }, { name: "prompt" }, { name: "prompt-file" }, { name: "watch" }, { name: "link" }], internal: true },
 	{
 		name: "watch",
 		synopsis: [],
@@ -149,7 +150,7 @@ export function usageLine(): string {
 export function slashUsage(agents: Agent[], roles: Role[], watch = true): string {
 	const agentList = agents.map((a) => a.name).join("|");
 	const roleList = roles.map((r) => r.name).join("|");
-	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>]${watch ? " [--watch[=every-turn]]" : ""} [<prompt>]${watch ? " | /split send [<name>] | /split unwatch [<name>]" : ""} (agents: ${agentList}; roles: ${roleList})`;
+	return `/split <${[agentList, roleList].filter(Boolean).join("|")}> [<role>] [--name <name>] [--from]${watch ? " [--watch[=every-turn]]" : ""} [<prompt>]${watch ? " | /split send [<name>] | /split unwatch [<name>]" : ""} (agents: ${agentList}; roles: ${roleList})`;
 }
 
 function flag(name: string): string {

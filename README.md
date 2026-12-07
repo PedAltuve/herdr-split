@@ -6,7 +6,7 @@
 
 - Herdr (the `herdr` CLI, and run inside a Herdr pane)
 - Node >= 23.6 (runs the TypeScript core directly)
-- `fzf` (branch-point picker when the source is Claude Code)
+- `fzf` (branch-point picker with `--from` when the source is Claude Code or agy)
 
 ## Install
 
@@ -26,24 +26,27 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
 /split judge                      # a role: adversarial review of the PR (gentle + judgment-day)
 /split gentle judge               # an agent plus a role
 /split gentle --name reviewer     # name the split
+/split gentle --from              # choose the branch point (default: after the last message)
 /split gentle --name rev --watch  # the split watches this conversation (see Watch)
 /split gentle run a judge on PR X           # a prompt: the new agent acts on it now
 /split gentle judge only review PR 4        # agent + role + prompt
 ```
 
-- From **Pi / gentle-shell**: a native picker asks for the branch point.
-- From **Claude Code**: the new pane opens an `fzf` picker for the branch point.
-- From **agy** (Antigravity CLI): the same `fzf` picker; the new agent gets the transcript, not a branched history (see [agy](#agy-antigravity-cli)).
-- Text after the agent (and optional role, `--name` and `--watch`) is a [prompt](#prompt) for the new agent.
+- By default the split branches after the last message. With `--from` you choose the branch point:
+  - From **Pi / gentle-shell**: a native picker asks for it.
+  - From **Claude Code**: the new pane opens an `fzf` picker.
+  - From **agy** (Antigravity CLI): the same `fzf` picker.
+- From **agy**, the new agent gets the transcript, not a branched history (see [agy](#agy-antigravity-cli)).
+- Text after the agent (and optional role, `--name`, `--from` and `--watch`) is a [prompt](#prompt) for the new agent.
 - `--watch` and the `/split send` / `/split unwatch` subcommands work from Pi / gentle-shell, Claude Code and agy; see [Watch](#watch).
 - Without arguments, Pi asks for an agent or role and Claude Code replies with the usage. Both list the agents from `herdr-split agents` and the roles from `herdr-split roles`, including your `agents.json`, `roles.json` and [role files](#role-files).
 
 ## Prompt
 
-`/split <agent|role> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>]`: everything after the agent (and the optional role, `--name` and `--watch`) is a prompt for the new agent.
+`/split <agent|role> [<role>] [--name <name>] [--from] [--watch[=every-turn]] [<prompt>]`: everything after the agent (and the optional role, `--name`, `--from` and `--watch`) is a prompt for the new agent.
 
 - The first word is an agent or a role. The second word is a role only when it names a known role (`/split gentle judge ...`); otherwise it starts the prompt (`/split gentle run a judge on PR X`).
-- `--name <name>` and `--watch` are read only before the prompt; from the first prompt word on, everything (including `--name`) is literal prompt text. Any other word starting with `-` (for example `/split gentle --security`) starts the prompt too. Control characters (Ctrl-U, ESC, …) are removed from the prompt.
+- `--name <name>`, `--from` and `--watch` are read only before the prompt; from the first prompt word on, everything (including `--name` and `--from`) is literal prompt text. Any other word starting with `-` (for example `/split gentle --security`) starts the prompt too. Control characters (Ctrl-U, ESC, …) are removed from the prompt.
 - The prompt is collapsed to one line (whitespace runs become one space) and may be at most 4000 characters; a longer one exits 2 before any pane is touched.
 - The split notice then ends with the prompt as the instruction to act on now instead of "confirm and wait". With a role, the role's instruction comes first and the prompt follows as additional instruction. The rule not to act on earlier messages and the warning about the original conversation changing files stay.
 - On the CLI it is `--prompt <text>` (`launch`, `split`; `split` hands it to `pick` in the new pane through an owner-only `--prompt-file`, never in the typed command). Pi passes it with `execFile`, so no shell sees it.
@@ -207,7 +210,7 @@ herdr-split launch (--agent <name> | --role <name>) --source-kind pi|claude --se
                    [--branched <file>] [--name <name>] [--watch on-demand|every-turn] [--prompt <text>]
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude|agy
-                   (--session <file> | --session-id <id>) [--name <name>] [--prompt <text>]
+                   (--session <file> | --session-id <id>) [--pick] [--name <name>] [--prompt <text>]
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split agents
 herdr-split roles
@@ -216,7 +219,7 @@ herdr-split note --link <name> --from <name> --text <text>
 ```
 
 - `launch`: Split at a branch point the adapter already chose (Pi).
-- `split`: Split and pick the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).
+- `split`: Split after the last message, or with --pick choose the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).
 - `agents`: List the known agents and the command each one runs.
 - `roles`: List the known roles (name, agent, prompt, source), then the ignored role files and why.
 - `help`: Show this help, as JSON, or as the /split usage line.
