@@ -23,8 +23,12 @@ export type FirstTurn = { status: "done"; agent: AgentInfo } | { status: "gone" 
 
 /** Characters of the reply a note carries before it is cut. */
 export const REPLY_LIMIT = 1800;
+/** Characters of the reply a note must still have room for beside a footer that names a path. */
+const MIN_REPLY_ROOM = 200;
 export const DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 const FROM_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/** The ids `agent_session` may carry into a transcript lookup (as agy's own finder requires): nothing that can leave the projects directory. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const GONE = /pane_not_found|agent_not_found/;
 
 /**
@@ -64,7 +68,7 @@ export function readReply(agent: AgentInfo, opts: { format: SourceKind | null; s
 		const session = agent.agent_session;
 		let file = opts.sessionFile;
 		if (!file && session?.kind === "path" && session.value) file = session.value;
-		if (!file && session?.kind === "id" && session.value) file = kind === "claude" ? findClaudeSession(session.value) : kind === "agy" ? findAgySession(session.value) : undefined;
+		if (!file && session?.kind === "id" && session.value) file = kind === "claude" ? (SESSION_ID.test(session.value) ? findClaudeSession(session.value) : undefined) : kind === "agy" ? findAgySession(session.value) : undefined;
 		if (!file) return undefined;
 		const path = readSession(kind, file).path;
 		const notice = squash(opts.notice);
@@ -141,7 +145,9 @@ export async function runOnce(herdr: Herdr, opts: OnceOptions): Promise<OnceResu
 				chmodSync(dir, 0o700);
 				const file = join(dir, `${mailbox}.txt`);
 				writeFileSync(file, reply, { flag: "wx", mode: 0o600 });
-				const suffix = ` [truncated; the full reply is in ${file}]`;
+				// The footer names the file by its path only when the path passes the note rules and leaves room for the reply.
+				let suffix = ` [truncated; the full reply is in ${file}]`;
+				if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029<]|(?![\u200c\u200d\u{e0020}-\u{e007f}])\p{Cf}/u.test(file) || MAX_NOTE - prefix.length - suffix.length < MIN_REPLY_ROOM) suffix = ` [truncated; the full reply is saved as ${mailbox}.txt in herdr-split's state directory, once/]`;
 				let cut = one.slice(0, Math.min(REPLY_LIMIT, MAX_NOTE - prefix.length - suffix.length));
 				if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
 				text = prefix + cut.trimEnd() + suffix;

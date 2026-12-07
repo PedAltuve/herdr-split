@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readReply, runOnce, waitFirstTurn, type AgentInfo } from "./once.ts";
 import { MAILBOX_HEADER, MAX_NOTE, closeLink, drain, linkIsOpen, listOpen, openLink, stateRoot } from "./watch.ts";
@@ -197,6 +197,46 @@ test("D4/S7: a long reply is cut to the note limit, names a 0600 file in a 0700 
 	assert.ok(text.length > 1800, "about 1800 characters of reply are kept");
 });
 
+test("V1: a state path the note rules reject never reaches the footer: the note is delivered, the file holds the full reply, the pane closes", async (t) => {
+	const long = `${"abcdefghi ".repeat(300)}end`;
+	for (const home of ["st<ate", "st\u0007ate", "st\u202eate", join(...Array.from({ length: 9 }, (_, i) => `${i}${"x".repeat(250)}`))]) {
+		const dir = scratch(t);
+		process.env.XDG_STATE_HOME = join(dir, home);
+		const herdr = fakeHerdr({ "agent get": [DONE], "pane close": [{}] });
+		assert.equal(await runOnce(herdr, opts({ name: "rev", sessionFile: piFile(dir, long) })), "closed", JSON.stringify(home.slice(0, 20)));
+		const mailbox = readdirSync(stateRoot()).find((n) => n.startsWith("m-"))!;
+		const path = join(dirname(stateRoot()), "once", `${mailbox}.txt`);
+		assert.equal(readFileSync(path, "utf8"), long);
+		assert.equal(statSync(path).mode & 0o777, 0o600);
+		const note = drained().split("\n").find((l) => l.startsWith("1. "))!.replace(/^1\. \[rev\] /, "");
+		assert.ok(note.length <= MAX_NOTE);
+		assert.ok(note.endsWith(` [truncated; the full reply is saved as ${mailbox}.txt in herdr-split's state directory, once/]`), note.slice(-140));
+		assert.deepEqual(herdr.calls.at(-1), ["pane", "close", "w1:p9"]);
+	}
+});
+
+test("V1 preserve: a normal state path keeps the footer with the full path", async (t) => {
+	const dir = scratch(t);
+	await runOnce(fakeHerdr({ "agent get": [DONE], "pane close": [{}] }), opts({ sessionFile: piFile(dir, "word ".repeat(500)) }));
+	const mailbox = readdirSync(stateRoot()).find((n) => n.startsWith("m-"))!;
+	assert.ok(drained().includes(` [truncated; the full reply is in ${join(dirname(stateRoot()), "once", `${mailbox}.txt`)}]\n`));
+});
+
+test("R1-002: a Claude session id outside ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$ is not looked up, so the reply is unreadable", (t) => {
+	const dir = scratch(t);
+	mkdirSync(join(dir, "claude", "projects", "-repo"), { recursive: true });
+	writeFileSync(
+		join(dir, "claude", "projects", "outside.jsonl"),
+		jsonl([
+			{ type: "user", uuid: "u", parentUuid: null, message: { role: "user", content: NOTICE } },
+			{ type: "assistant", uuid: "a", parentUuid: "u", message: { role: "assistant", content: [{ type: "text", text: "leaked" }] } },
+		]),
+	);
+	for (const id of ["../outside", "-repo/../../projects/outside", ".hidden", "a b", "x".repeat(129)]) {
+		assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: id } }, { format: "claude", notice: NOTICE }), undefined, id);
+	}
+});
+
 test("D4/S7: a reply that fits is not truncated and writes no file", async (t) => {
 	const dir = scratch(t);
 	await runOnce(fakeHerdr({ "agent get": [DONE], "pane close": [{}] }), opts({ sessionFile: piFile(dir, "short") }));
@@ -350,6 +390,10 @@ else if (k === "agent get" && a[2] === "w1:p9") {
     ? { result: { agent: { agent_status: "idle", completion_seq: 1 } } }
     : { result: { agent: { agent_status: "idle", completion_seq: 2, focused: true, agent_session: { agent: "claude", kind: "id", value: "cs1" } } } };
 }
+if (k === "pane close" && process.env.FAKE_CLOSE_FAILS) {
+  process.stderr.write("cannot close");
+  process.exit(1);
+}
 process.stdout.write(JSON.stringify(out));
 `,
 	);
@@ -388,7 +432,7 @@ test("D6 preserve: notify without --once only submits the notice", (t) => {
 	assert.deepEqual(sb.readCalls().map((c) => c.slice(0, 2).join(" ")), ["agent get", "pane run"]);
 });
 
-test("D6: notify takes the once options only with --once; --once needs --agent and --source-pane", (t) => {
+test("D6: --once needs --agent and --source-pane", (t) => {
 	const sb = cliSandbox(t);
 	const notice = join(sb.dir, "notice.txt");
 	writeFileSync(notice, "n");
@@ -396,6 +440,29 @@ test("D6: notify takes the once options only with --once; --once needs --agent a
 	assert.equal(r.status, 2);
 	assert.equal(r.stderr, "herdr-split: --agent is required\n");
 	assert.deepEqual(sb.readCalls(), []);
+});
+
+test("V3: notify without --once rejects each once-only option with exit 2 before any herdr call", (t) => {
+	const sb = cliSandbox(t);
+	const notice = join(sb.dir, "notice.txt");
+	writeFileSync(notice, "n");
+	for (const option of ["agent", "source-pane", "source-session", "link", "session"]) {
+		const r = spawnSync(BIN, ["notify", "--pane", "w1:p9", "--notice-file", notice, `--${option}`, "x"], { env: sb.env, encoding: "utf8", timeout: 20000 });
+		assert.deepEqual([r.status, r.stdout, r.stderr], [2, "", `herdr-split: notify takes --${option} only with --once\n`], option);
+		assert.deepEqual(sb.readCalls(), [], option);
+	}
+});
+
+test("V4: notify --once exits 1 when the pane cannot be closed, with the note still delivered", (t) => {
+	const sb = cliSandbox(t);
+	const notice = join(sb.dir, "notice.txt");
+	writeFileSync(notice, "the notice");
+	const r = spawnSync(BIN, ["notify", "--pane", "w1:p9", "--notice-file", notice, "--once", "--agent", "claude", "--source-pane", "w1:p1", "--source-session", "sid-1", "--name", "rev"], { env: { ...sb.env, FAKE_CLOSE_FAILS: "1" }, encoding: "utf8", timeout: 20000 });
+	assert.equal(r.status, 1, r.stderr);
+	assert.match(r.stdout, /once: could not close pane w1:p9/);
+	const list = JSON.parse(spawnSync(BIN, ["watch", "list", "--source-pane", "w1:p1", "--source-session", "sid-1"], { env: sb.env, encoding: "utf8" }).stdout);
+	const out = spawnSync(BIN, ["watch", "drain", "--link", list.find((l: { mailbox?: boolean }) => l.mailbox).link], { env: sb.env, encoding: "utf8" }).stdout;
+	assert.match(out, /Its reply: all done, three files changed/);
 });
 
 test("D6/S2-S4: launch --once --prompt hands the split's state to notify, which delivers the reply and closes the pane", async (t) => {
@@ -413,6 +480,9 @@ test("D6/S2-S4: launch --once --prompt hands the split's state to notify, which 
 	assert.equal(JSON.parse(r.stdout).once, true);
 	const end = Date.now() + 15000;
 	while (!sb.readCalls().some((c) => c[1] === "close") && Date.now() < end) await new Promise((res) => setTimeout(res, 50));
+	// R2-003: the detached runner is over (its pane is closed and the focus returned) before the test ends.
+	while (spawnSync("pgrep", ["-f", `notify .*--notice-file ${sb.dir}`]).status === 0 && Date.now() < end) await new Promise((res) => setTimeout(res, 50));
+	assert.equal(spawnSync("pgrep", ["-f", `notify .*--notice-file ${sb.dir}`]).status, 1, "no notify --once runner remains");
 	const calls = sb.readCalls();
 	assert.ok(calls.some((c) => c[1] === "close" && c[2] === "w1:p9"), JSON.stringify(calls));
 	const notice = calls.find((c) => c[0] === "pane" && c[1] === "run" && c[3]?.startsWith("[herdr-split]"))![3]!;

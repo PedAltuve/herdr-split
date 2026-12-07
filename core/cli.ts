@@ -456,16 +456,18 @@ async function pick(values: Values): Promise<number> {
 	}
 }
 
-async function notify(values: Values): Promise<void> {
+/** Exit status: 1 when a `--once` run failed to deliver its note or to close the pane. */
+async function notify(values: Values): Promise<number> {
+	if (!values.once) for (const option of ["agent", "source-pane", "source-session", "link", "session"] as const) if (values[option] !== undefined) throw new UsageError(`notify takes --${option} only with --once`);
 	const notice = readFileSync(required(values, "notice-file"), "utf8");
 	const pane = required(values, "pane");
 	// Before anything is sent: a --once notify that cannot run fails now, not after the notice.
 	const once = values.once ? { agent: resolveAgent(required(values, "agent"), configFile()), sourcePane: required(values, "source-pane") } : undefined;
 	const baseline = await waitAndNotify(herdr, { pane, notice, timeoutMs: Number(values.timeout), intervalMs: 500, name: checkName(values.name) });
 	console.log(`notice submitted to ${pane}`);
-	if (!once) return;
+	if (!once) return 0;
 	const result = await runOnce(herdr, { pane, notice, sourcePane: once.sourcePane, sourceSession: values["source-session"], name: checkName(values.name), agentName: once.agent.name, format: once.agent.format, sessionFile: values.session, link: values.link, baseline, log: (line) => console.log(line) });
-	if (result === "failed") process.exitCode = 1;
+	return result === "failed" || result === "closed-failed" ? 1 : 0;
 }
 
 /** Announce detached, so a source hook never waits for herdr; its output goes to the link's announce.log (owner-only). */
@@ -712,6 +714,7 @@ export async function main(argv: string[]): Promise<number> {
 		const parsed = parseArgs({ args: joinPromptValue(argv), options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
 		const { positionals } = parsed;
 		const values = single(parsed.values);
+		if (parsed.tokens.filter((t) => t.kind === "option" && t.name === "once").length > 1) throw new UsageError("--once can be given only once");
 		const [command] = positionals;
 		if ((values.json || values.slash) && command !== "help" && !values.help) throw new UsageError("--json and --slash only work with help");
 		if (values["args-from-transcript"] && command !== "split") throw new UsageError("--args-from-transcript only works with split");
@@ -732,7 +735,7 @@ export async function main(argv: string[]): Promise<number> {
 		} else if (command === "launch") await launch(values);
 		else if (command === "split") return await split(values);
 		else if (command === "pick") return await pick(values);
-		else if (command === "notify") await notify(values);
+		else if (command === "notify") return await notify(values);
 		else if (command === "note") {
 			addNote(required(values, "link"), required(values, "from"), required(values, "text"));
 		} else if (command === "watch") return await watch(values, positionals[1]);

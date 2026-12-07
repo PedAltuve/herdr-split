@@ -25,7 +25,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { UsageError } from "./split.ts";
 
 export const MAX_FIELD = 8000;
@@ -317,6 +317,16 @@ function prune(days: number, keep: string): void {
 	const root = stateRoot();
 	if (!existsSync(root)) return;
 	const limit = Date.now() - days * 86_400_000;
+	// The full replies of --once splits (<state>/once/<mailbox>.txt) go with the same retention.
+	const once = join(dirname(root), "once");
+	for (const name of existsSync(once) ? readdirSync(once) : []) {
+		try {
+			const file = join(once, name);
+			if (statSync(file).mtimeMs < limit) rmSync(file, { force: true });
+		} catch {
+			// gone or unreadable: not worth failing the open
+		}
+	}
 	for (const name of readdirSync(root)) {
 		if (name === keep || !LINK_NAME.test(name)) continue;
 		const dir = join(root, name);

@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addNote, announce, closeLink, drain, forward, isNotesBlock, listOpen, MAILBOX_HEADER, NOTES_HEADER, openLink, openMailbox, stateRoot } from "./watch.ts";
+import { fileURLToPath } from "node:url";
+import { addNote, announce, closeLink, drain, forward, isNotesBlock, listOpen, MAILBOX_HEADER, NOTES_HEADER, openLink, openMailbox, rememberPrompt, stateRoot } from "./watch.ts";
 
 /** Run `fn` with XDG_STATE_HOME/XDG_CONFIG_HOME pointing at a scratch directory that is removed afterwards. */
 function scratch(fn: (root: string) => void): void {
@@ -146,4 +148,43 @@ test("watch links keep their forward, drain and listOpen output unchanged", () =
 		closeLink(w);
 		assert.equal(rec(root, w).closed, true);
 	});
+});
+
+test("R1-001: retention also prunes old once reply files and keeps fresh ones", () => {
+	scratch((root) => {
+		const once = join(root, "..", "once");
+		mkdirSync(once, { recursive: true, mode: 0o700 });
+		const old = join(once, "m-00000001.txt");
+		const fresh = join(once, "m-00000002.txt");
+		writeFileSync(old, "old reply");
+		writeFileSync(fresh, "fresh reply");
+		const back = new Date(Date.now() - 30 * 86_400_000);
+		utimesSync(old, back, back);
+		openMailbox(base);
+		assert.equal(existsSync(old), false);
+		assert.equal(readFileSync(fresh, "utf8"), "fresh reply");
+	});
+});
+
+test("R3-003: a Claude stop hook with a watch link and a mailbox open forwards to the watch link only and is silent", () => {
+	const dir = mkdtempSync(join(tmpdir(), "herdr-split-mailbox-hook-"));
+	const env = { ...process.env, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "cfg") };
+	const saved = { s: process.env.XDG_STATE_HOME, c: process.env.XDG_CONFIG_HOME };
+	Object.assign(process.env, { XDG_STATE_HOME: env.XDG_STATE_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME });
+	try {
+		const watch = openLink({ link: "rev", observer: "w1:p9", source: "w1:p1", sourceSession: "s1" }).link;
+		const mailbox = openMailbox({ ...base, sourceSession: "s1" });
+		rememberPrompt(watch, "s1", "what now");
+		const r = spawnSync(fileURLToPath(new URL("../bin/herdr-split", import.meta.url)), ["watch-hook", "claude", "stop"], { env, encoding: "utf8", input: JSON.stringify({ session_id: "s1", last_assistant_message: "the answer" }) });
+		assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+		assert.match(readFileSync(join(stateRoot(), watch, "turns.jsonl"), "utf8"), /the answer/);
+		assert.equal(existsSync(join(stateRoot(), mailbox, "turns.jsonl")), false);
+		assert.equal(rec(stateRoot(), mailbox).closed, false);
+	} finally {
+		if (saved.s === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = saved.s;
+		if (saved.c === undefined) delete process.env.XDG_CONFIG_HOME;
+		else process.env.XDG_CONFIG_HOME = saved.c;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

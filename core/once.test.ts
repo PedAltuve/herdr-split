@@ -1,8 +1,8 @@
 /** `/split --once` plumbing (issue #29): flag, role key, validation, help. */
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,25 @@ import { listAgents, UsageError } from "./split.ts";
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 const NEEDS = "herdr-split: --once needs a prompt or a role: the split closes after its first turn\n";
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
-const dir = () => mkdtempSync(join(tmpdir(), "herdr-split-once-"));
+const made: string[] = [];
+const dir = () => {
+	const d = mkdtempSync(join(tmpdir(), "herdr-split-once-"));
+	made.push(d);
+	return d;
+};
+const runnerAlive = (d: string) => spawnSync("pgrep", ["-f", `notify .*--notice-file ${d}`]).status === 0;
+
+// R2-003/R3-006: no detached `notify --once` runner outlives its test (the fake herdr ends it), and the temp directories are removed.
+afterEach(async () => {
+	const alive: string[] = [];
+	for (const d of made.splice(0)) {
+		const end = Date.now() + 15000;
+		while (runnerAlive(d) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+		if (runnerAlive(d)) alive.push(d);
+		else rmSync(d, { recursive: true, force: true });
+	}
+	assert.deepEqual(alive, [], "a notify runner is still polling");
+});
 
 const agents = listAgents();
 const roles = listRoles(undefined, agents);
@@ -27,6 +45,15 @@ test("S5: --once takes no value and is read only before the prompt", () => {
 	assert.deepEqual(parse("--once judge"), { agent: "judge", once: true });
 	assert.deepEqual(parse("gentle judge --once --from --model opus --name rev review PR 4"), { agent: "gentle", role: "judge", once: true, from: true, model: "opus", name: "rev", prompt: "review PR 4" });
 	assert.deepEqual(parse("gentle fix --once"), { agent: "gentle", prompt: "fix --once" });
+});
+
+test("--once given twice on the CLI exits 2 like the /split parser, before any pane is touched", () => {
+	for (const run of [launch, split, pick]) {
+		const sb = sandbox();
+		const res = run(sb, "--agent", "claude", "--once", "--once", "--prompt", "go");
+		assert.deepEqual([res.status, res.stdout, res.stderr], [2, "", "herdr-split: --once can be given only once\n"], run.name);
+		assert.deepEqual(sb.readCalls(), [], run.name);
+	}
 });
 
 test("S5: --once=<v> and a repeated --once are UsageErrors", () => {
@@ -90,6 +117,15 @@ const fs = require("fs");
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
 const k = a.slice(0, 2).join(" ");
+// Once every pane split so far got its notice, a later \`agent get\` (a --once runner waiting for the turn) finds the pane gone, so the runner ends.
+if (k === "agent get") {
+  const rows = fs.readFileSync(${JSON.stringify(calls)}, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l));
+  const notices = rows.filter((r) => r[1] === "run" && String(r[3]).startsWith("[herdr-split]")).length;
+  if (notices >= rows.filter((r) => r[0] === "pane" && r[1] === "split").length) {
+    process.stderr.write('{"error":{"code":"pane_not_found"}}');
+    process.exit(1);
+  }
+}
 const out = {
   "pane layout": { result: { layout: { panes: [{ pane_id: "w1:p1", rect: { width: 200, height: 50 } }] } } },
   "pane split": { result: { pane: { pane_id: "w1:p7", terminal_id: "term_7" } } },
