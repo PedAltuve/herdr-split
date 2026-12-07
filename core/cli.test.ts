@@ -107,6 +107,23 @@ test("launch outside Herdr exits 2 without touching a pane", () => {
 	assert.deepEqual(sb.readCalls(), []);
 });
 
+test("#26 split: a Pi session into a Pi-format agent exits 2 before any pane, prompt file or link", () => {
+	for (const [label, extra, name] of [
+		["--agent gentle", ["--agent", "gentle", "--prompt", "review it"], "gentle"],
+		["--agent pi", ["--agent", "pi", "--watch", "on-demand"], "pi"],
+		["--role judge", ["--role", "judge", "--name", "judge-pr"], "gentle"],
+	] as const) {
+		const sb = sandbox();
+		const res = spawnSync(BIN, ["split", ...extra, "--source-kind", "pi", "--session", piSession(sb.dir), "--source-agent", "gentle-shell"], { env: sb.env, encoding: "utf8" });
+		assert.equal(res.status, 2, label);
+		assert.equal(res.stdout, "", label);
+		assert.equal(res.stderr, `herdr-split: split cannot branch a Pi session into ${name}, which resumes Pi sessions: use /split in Pi or gentle-shell\n`, label);
+		assert.deepEqual(sb.readCalls(), [], label);
+		assert.equal(existsSync(join(sb.dir, "herdr-split")), false, label);
+		assert.equal(existsSync(join(sb.dir, "state")), false, label);
+	}
+});
+
 test("split: claude session id is resolved and the picker runs in the new pane", () => {
 	const sb = sandbox();
 	const claudeHome = join(sb.dir, "claude");

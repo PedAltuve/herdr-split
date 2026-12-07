@@ -298,6 +298,9 @@ async function split(values: Values): Promise<number> {
 	const cwd = session.cwd || process.cwd();
 	const source = await sourceAgent(values, src, kind);
 	const agent = resolved ?? sourceAgentFor(source, kind, configFile());
+	// A Pi-format agent resumes a branched Pi session, and only the Pi adapter (/split → launch --branched) can branch one:
+	// pick would fail after the user chose a turn, so say it before the prompt file, the link or the pane exist.
+	if (kind === "pi" && agent.format === "pi") throw new UsageError(`split cannot branch a Pi session into ${agent.name}, which resumes Pi sessions: use /split in Pi or gentle-shell`);
 	// The prompt never enters the typed command (an interactive shell such as fish parses it): it goes through an owner-only file.
 	let promptFile: string | undefined;
 	if (prompt) {
