@@ -50,8 +50,13 @@ export async function waitFirstTurn(herdr: Herdr, opts: { pane: string; baseline
 	}
 }
 
-/** The agent's reply to its first turn: the last assistant entry after the last prompt of its session, trimmed; undefined when it cannot be read. */
-export function readReply(agent: AgentInfo, opts: { format: SourceKind | null; sessionFile?: string }): string | undefined {
+const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * The agent's reply to the turn of the submitted `notice`: the last assistant entry between the last prompt equal to the notice and the
+ * next prompt, trimmed; `followUp` tells that another prompt came after the notice. Undefined when the notice is not found or the reply cannot be read.
+ */
+export function readReply(agent: AgentInfo, opts: { format: SourceKind | null; sessionFile?: string; notice: string }): { reply: string; followUp: boolean } | undefined {
 	try {
 		const reported = agent.agent_session?.agent;
 		const kind = opts.format ?? (reported === "claude" || reported === "agy" ? reported : undefined);
@@ -62,9 +67,12 @@ export function readReply(agent: AgentInfo, opts: { format: SourceKind | null; s
 		if (!file && session?.kind === "id" && session.value) file = kind === "claude" ? findClaudeSession(session.value) : kind === "agy" ? findAgySession(session.value) : undefined;
 		if (!file) return undefined;
 		const path = readSession(kind, file).path;
-		const prompt = path.findLastIndex((e) => e.prompt);
-		const reply = path.slice(prompt + 1).findLast((e) => e.role === "assistant")?.text.trim();
-		return reply || undefined;
+		const notice = squash(opts.notice);
+		const start = path.findLastIndex((e) => e.prompt && squash(e.text) === notice);
+		if (start < 0) return undefined;
+		const next = path.findIndex((e, i) => i > start && e.prompt);
+		const reply = path.slice(start + 1, next < 0 ? undefined : next).findLast((e) => e.role === "assistant")?.text.trim();
+		return reply ? { reply, followUp: next >= 0 } : undefined;
 	} catch {
 		return undefined;
 	}
@@ -85,6 +93,8 @@ export type OnceResult = "closed" | "closed-failed" | "kept" | "gone" | "timeout
 export interface OnceOptions {
 	/** The split's pane. */
 	pane: string;
+	/** The exact notice submitted to the split: its reply is the answer to that turn. */
+	notice: string;
 	sourcePane: string;
 	sourceSession?: string;
 	/** `--name` of the split. */
@@ -114,7 +124,8 @@ export async function runOnce(herdr: Herdr, opts: OnceOptions): Promise<OnceResu
 	}
 	const label = oneLine(opts.name ?? opts.agentName) || "split";
 	const from = FROM_NAME.test(label) ? label : "split";
-	const reply = readReply(turn.agent, { format: opts.format, sessionFile: opts.sessionFile });
+	const read = readReply(turn.agent, { format: opts.format, sessionFile: opts.sessionFile, notice: opts.notice });
+	const reply = read?.reply;
 	let mailbox: string | undefined;
 	try {
 		mailbox = openMailbox({ source: opts.sourcePane, sourceSession: opts.sourceSession, observer: opts.pane, observerTerminal: turn.agent.terminal_id, name: opts.name });
@@ -153,6 +164,10 @@ export async function runOnce(herdr: Herdr, opts: OnceOptions): Promise<OnceResu
 		return "kept";
 	}
 	log(`once: note sent to ${opts.sourcePane}`);
+	if (read?.followUp) {
+		log(`once: ${opts.pane} received another prompt after the first turn; the note was sent and the pane stays open`);
+		return "kept";
+	}
 	if (opts.link) {
 		try {
 			closeLink(opts.link);

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,14 +52,15 @@ function piFile(dir: string, reply: string | null, name = "pi.jsonl"): string {
 		{ type: "session", cwd: "/repo" },
 		{ type: "message", id: "u1", parentId: null, message: { role: "user", content: "first" } },
 		{ type: "message", id: "a1", parentId: "u1", message: { role: "assistant", content: [{ type: "text", text: "old reply" }] } },
-		{ type: "message", id: "u2", parentId: "a1", message: { role: "user", content: "[herdr-split] notice" } },
+		{ type: "message", id: "u2", parentId: "a1", message: { role: "user", content: "[herdr-split]\n notice" } },
 	];
 	if (reply !== null) rows.push({ type: "message", id: "a2", parentId: "u2", message: { role: "assistant", content: [{ type: "text", text: reply }] } });
 	writeFileSync(file, jsonl(rows));
 	return file;
 }
 
-const opts = (over: Record<string, unknown> = {}) => ({ pane: "w1:p9", sourcePane: "w1:p1", sourceSession: "src-1", agentName: "gentle", format: "pi", intervalMs: 1, timeoutMs: 2000, baseline: 1, log: () => {}, ...over });
+const NOTICE = "[herdr-split] notice";
+const opts = (over: Record<string, unknown> = {}) => ({ notice: "[herdr-split] notice", pane: "w1:p9", sourcePane: "w1:p1", sourceSession: "src-1", agentName: "gentle", format: "pi", intervalMs: 1, timeoutMs: 2000, baseline: 1, log: () => {}, ...over });
 const DONE = agentGet({ agent_status: "idle", completion_seq: 2, terminal_id: "term_9" });
 
 // ---- D1 ----
@@ -111,11 +112,11 @@ test("D2: a pane or agent that is gone ends the wait as gone; a deadline as time
 test("D3: Pi reply is the last assistant entry after the last prompt, from the given session file", (t) => {
 	const dir = scratch(t);
 	const file = piFile(dir, "  the answer  ");
-	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: file }), "the answer");
-	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: piFile(dir, null, "none.jsonl") }), undefined, "no assistant after the prompt");
-	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: piFile(dir, "  ", "blank.jsonl") }), undefined, "empty reply");
-	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: join(dir, "missing.jsonl") }), undefined, "unreadable file");
-	assert.equal(readReply({ agent_status: "idle" }, { format: "pi" }), undefined, "no file and no agent_session");
+	assert.deepEqual(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: file, notice: NOTICE }), { reply: "the answer", followUp: false });
+	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: piFile(dir, null, "none.jsonl"), notice: NOTICE }), undefined, "no assistant after the prompt");
+	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: piFile(dir, "  ", "blank.jsonl"), notice: NOTICE }), undefined, "empty reply");
+	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", sessionFile: join(dir, "missing.jsonl"), notice: NOTICE }), undefined, "unreadable file");
+	assert.equal(readReply({ agent_status: "idle" }, { format: "pi", notice: NOTICE }), undefined, "no file and no agent_session");
 });
 
 test("D3: Claude and agy replies come from the transcript of the agent_session id; a path session is read as is", (t) => {
@@ -124,27 +125,27 @@ test("D3: Claude and agy replies come from the transcript of the agent_session i
 	writeFileSync(
 		join(dir, "claude", "projects", "-repo", "cs1.jsonl"),
 		jsonl([
-			{ type: "user", uuid: "u", parentUuid: null, message: { role: "user", content: "do it" } },
+			{ type: "user", uuid: "u", parentUuid: null, message: { role: "user", content: NOTICE } },
 			{ type: "assistant", uuid: "a", parentUuid: "u", message: { role: "assistant", content: [{ type: "text", text: "claude says done" }] } },
 		]),
 	);
-	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "cs1" } }, { format: "claude" }), "claude says done");
-	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "cs1" } }, { format: null }), "claude says done", "kind from agent_session.agent");
-	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "nope" } }, { format: "claude" }), undefined);
+	assert.deepEqual(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "cs1" } }, { format: "claude", notice: NOTICE }), { reply: "claude says done", followUp: false });
+	assert.deepEqual(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "cs1" } }, { format: null, notice: NOTICE }), { reply: "claude says done", followUp: false }, "kind from agent_session.agent");
+	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "claude", kind: "id", value: "nope" } }, { format: "claude", notice: NOTICE }), undefined);
 	const logs = join(dir, "brain", "conv", ".system_generated", "logs");
 	mkdirSync(logs, { recursive: true });
 	writeFileSync(
 		join(logs, "transcript.jsonl"),
 		jsonl([
-			{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" },
+			{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${NOTICE}\n</USER_REQUEST>` },
 			{ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "agy says done" },
 		]),
 	);
-	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "agy", kind: "id", value: "conv" } }, { format: null }), "agy says done");
+	assert.deepEqual(readReply({ agent_status: "idle", agent_session: { agent: "agy", kind: "id", value: "conv" } }, { format: null, notice: NOTICE }), { reply: "agy says done", followUp: false });
 	const file = piFile(dir, "from a path");
-	assert.equal(readReply({ agent_status: "idle", agent_session: { kind: "path", value: file } }, { format: "pi" }), "from a path");
-	assert.equal(readReply({ agent_status: "idle" }, { format: null }), undefined, "codex or a custom agent");
-	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "codex", kind: "id", value: "x" } }, { format: null }), undefined);
+	assert.deepEqual(readReply({ agent_status: "idle", agent_session: { kind: "path", value: file } }, { format: "pi", notice: NOTICE }), { reply: "from a path", followUp: false });
+	assert.equal(readReply({ agent_status: "idle" }, { format: null, notice: NOTICE }), undefined, "codex or a custom agent");
+	assert.equal(readReply({ agent_status: "idle", agent_session: { agent: "codex", kind: "id", value: "x" } }, { format: null, notice: NOTICE }), undefined);
 });
 
 // ---- D4 / D5 ----
@@ -228,6 +229,28 @@ test("D5/S3/S4: the note is delivered first, then the watch link closes, then th
 	assert.deepEqual(seen, { noteBeforeClose: true, linkOpenAtClose: false });
 	assert.equal(linkIsOpen(watch), false);
 	assert.match(drained(), /\[rev\] rev finished its first turn\. Its reply: ok/);
+});
+
+test("R2-002/R4-001: the reply is the answer to the notice's turn; a follow-up leaves the pane and the watch link open", async (t) => {
+	const dir = scratch(t);
+	const file = piFile(dir, "first answer");
+	appendFileSync(file, jsonl([{ type: "message", id: "u3", parentId: "a2", message: { role: "user", content: "and one more thing" } }, { type: "message", id: "a3", parentId: "u3", message: { role: "assistant", content: [{ type: "text", text: "follow-up answer" }] } }]));
+	const watch = openLink({ link: "rev", name: "rev", observer: "w1:p9", source: "w1:p1", sourceSession: "src-1" }).link;
+	const herdr = fakeHerdr({ "agent get": [DONE], "pane close": [{}] });
+	const lines: string[] = [];
+	assert.equal(await runOnce(herdr, opts({ name: "rev", sessionFile: file, link: watch, log: (l: string) => lines.push(l) })), "kept");
+	assert.match(drained(), /Its reply: first answer\n/);
+	assert.ok(!herdr.calls.some((c) => c[0] === "pane" && c[1] === "close"), "the pane is not closed");
+	assert.ok(linkIsOpen(watch), "the watch link is still open");
+	assert.ok(lines.includes("once: w1:p9 received another prompt after the first turn; the note was sent and the pane stays open"), lines.join("\n"));
+});
+
+test("R4-001: a transcript without a prompt equal to the notice is unreadable: unreadable note, nothing closed", async (t) => {
+	const dir = scratch(t);
+	const herdr = fakeHerdr({ "agent get": [DONE], "pane close": [{}] });
+	assert.equal(await runOnce(herdr, opts({ sessionFile: piFile(dir, "ok"), notice: "some other prompt" })), "kept");
+	assert.match(drained(), /its reply could not be read/);
+	assert.ok(!herdr.calls.some((c) => c[1] === "close"));
 });
 
 test("D5: a watch link that cannot be closed is logged and the pane still closes", async (t) => {
@@ -317,6 +340,12 @@ else if (k === "pane split") out = { result: { pane: { pane_id: "w1:p9", termina
 else if (k === "agent get" && a[2] === "w1:p9") {
   const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, "utf8")) : 0;
   fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
+  if (n > 0) {
+    // the transcript holds the notice the way it was submitted, then the reply
+    const run = fs.readFileSync(${JSON.stringify(calls)}, "utf8").trim().split("\\n").map((l) => JSON.parse(l)).filter((c) => c[1] === "run" && c[2] === "w1:p9").pop();
+    const row = (type, uuid, parentUuid, content) => JSON.stringify({ type, uuid, parentUuid, message: { role: type, content } });
+    fs.writeFileSync(${JSON.stringify(join(dir, "claude", "projects", "-repo", "cs1.jsonl"))}, [row("user", "u", null, run[3]), row("assistant", "a", "u", [{ type: "text", text: "all done, three files changed" }])].join("\\n") + "\\n");
+  }
   out = n === 0
     ? { result: { agent: { agent_status: "idle", completion_seq: 1 } } }
     : { result: { agent: { agent_status: "idle", completion_seq: 2, focused: true, agent_session: { agent: "claude", kind: "id", value: "cs1" } } } };
@@ -326,13 +355,6 @@ process.stdout.write(JSON.stringify(out));
 	);
 	chmodSync(fake, 0o755);
 	mkdirSync(join(dir, "claude", "projects", "-repo"), { recursive: true });
-	writeFileSync(
-		join(dir, "claude", "projects", "-repo", "cs1.jsonl"),
-		jsonl([
-			{ type: "user", uuid: "u", parentUuid: null, message: { role: "user", content: "notice" } },
-			{ type: "assistant", uuid: "a", parentUuid: "u", message: { role: "assistant", content: [{ type: "text", text: "all done, three files changed" }] } },
-		]),
-	);
 	const env = { ...process.env, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_SPLIT_HERDR: fake, TMPDIR: dir, XDG_CONFIG_HOME: join(dir, "cfg"), XDG_STATE_HOME: join(dir, "state"), CLAUDE_CONFIG_DIR: join(dir, "claude") };
 	const readCalls = (): string[][] => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 	return { dir, env, readCalls };

@@ -464,7 +464,7 @@ async function notify(values: Values): Promise<void> {
 	const baseline = await waitAndNotify(herdr, { pane, notice, timeoutMs: Number(values.timeout), intervalMs: 500, name: checkName(values.name) });
 	console.log(`notice submitted to ${pane}`);
 	if (!once) return;
-	const result = await runOnce(herdr, { pane, sourcePane: once.sourcePane, sourceSession: values["source-session"], name: checkName(values.name), agentName: once.agent.name, format: once.agent.format, sessionFile: values.session, link: values.link, baseline, log: (line) => console.log(line) });
+	const result = await runOnce(herdr, { pane, notice, sourcePane: once.sourcePane, sourceSession: values["source-session"], name: checkName(values.name), agentName: once.agent.name, format: once.agent.format, sessionFile: values.session, link: values.link, baseline, log: (line) => console.log(line) });
 	if (result === "failed") process.exitCode = 1;
 }
 
