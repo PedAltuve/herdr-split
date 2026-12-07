@@ -21,10 +21,10 @@ const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n")
 const dir = () => mkdtempSync(join(tmpdir(), "herdr-split-test-"));
 
 test("known agents resolve to their executable and session format", () => {
-	assert.deepEqual(resolveAgent("claude"), { name: "claude", exec: "claude", format: "claude" });
-	assert.deepEqual(resolveAgent("gentle"), { name: "gentle", exec: "gentle-shell", format: "pi" });
-	assert.deepEqual(resolveAgent("pi"), { name: "pi", exec: "pi", format: "pi" });
-	assert.deepEqual(resolveAgent("codex"), { name: "codex", exec: "codex", format: null });
+	assert.deepEqual(resolveAgent("claude"), { name: "claude", exec: "claude", format: "claude", model: "--model" });
+	assert.deepEqual(resolveAgent("gentle"), { name: "gentle", exec: "gentle-shell", format: "pi", model: "--model" });
+	assert.deepEqual(resolveAgent("pi"), { name: "pi", exec: "pi", format: "pi", model: "--model" });
+	assert.deepEqual(resolveAgent("codex"), { name: "codex", exec: "codex", format: null, model: "--model" });
 });
 
 test("unknown agent is rejected with the known list", () => {

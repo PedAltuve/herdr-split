@@ -85,7 +85,7 @@ test("the registered /split completions and description include agents from agen
 	const info = splitCommandInfo(config());
 	assert.deepEqual(info.getArgumentCompletions("a")?.map((i) => i.value), ["aider"]);
 	assert.equal(info.description, `Branch this conversation into another agent in a new Herdr pane: ${slashUsage(listAgents(config()), listRoles(undefined, listAgents(config())))}`);
-	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--from\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
+	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
 	assert.match(splitCommandInfo(undefined).description, /: \/split <claude\|codex\|gentle\|pi\|judge> .*roles: judge\)$/);
 });
 
@@ -105,6 +105,25 @@ test("/split gentle --from: picks a turn newest-first, branches the Pi session n
 	assert.deepEqual(log.branched, [`${file}@a1`]);
 	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a1", "--branched", "/sessions/branched.jsonl"]]);
 	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with gentle.", "info"]]);
+});
+
+test("/split --model for an agent without a model flag fails before any select, branch or launch", async () => {
+	const configFile = join(mkdtempSync(join(tmpdir(), "herdr-split-cfg-")), "agents.json");
+	writeFileSync(configFile, JSON.stringify({ plain: { exec: "plain" } }));
+	const { d, log } = deps({ configFile });
+	let selected = false;
+	d.select = async () => ((selected = true), undefined);
+	await runSplit("plain --from --model opus", d);
+	assert.deepEqual(log.notify, [['Agent "plain" cannot take a model: set "model" to its model flag (for example "--model") in agents.json', "error"]]);
+	assert.deepEqual(log.branched, []);
+	assert.deepEqual(log.launched, []);
+	assert.equal(selected, false);
+});
+
+test("/split gentle --model: launch gets the model, with the native branch", async () => {
+	const { d, log, file } = deps();
+	await runSplit("gentle --model opus review", d);
+	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a2", "--branched", "/sessions/branched.jsonl", "--model", "opus", "--prompt", "review"]]);
 });
 
 test("/split claude: no native Pi branch, the core writes a transcript", async () => {

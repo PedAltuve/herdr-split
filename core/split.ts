@@ -17,14 +17,45 @@ export interface Agent {
 	exec: string;
 	/** Session format the agent can resume natively, or null when it only gets a transcript. */
 	format: SourceKind | null;
+	/** Flag that takes a model (`--model`); without it the agent cannot be given one. */
+	model?: string;
 }
 
 const BUILTIN: Record<string, Omit<Agent, "name">> = {
-	claude: { exec: "claude", format: "claude" },
-	gentle: { exec: "gentle-shell", format: "pi" },
-	pi: { exec: "pi", format: "pi" },
-	codex: { exec: "codex", format: null },
+	claude: { exec: "claude", format: "claude", model: "--model" },
+	gentle: { exec: "gentle-shell", format: "pi", model: "--model" },
+	pi: { exec: "pi", format: "pi", model: "--model" },
+	codex: { exec: "codex", format: null, model: "--model" },
 };
+
+/** An agents.json model flag: one option word, typed into the command unquoted. */
+const MODEL_FLAG = /^--?[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/**
+ * Why a model name cannot be used, or undefined. The agent decides whether it knows the model; this only allows a safe character
+ * set (no quote, backslash or shell metacharacter: fish unescapes inside single quotes) that no agent can read as an option.
+ */
+export function modelProblem(model: string): string | undefined {
+	if (!/^[A-Za-z0-9._:\/@+=][A-Za-z0-9._:\/@+=-]*$/.test(model)) return `must use only letters, digits and . _ : / @ + = -, and not start with "-", got ${JSON.stringify(model)}`;
+	return undefined;
+}
+
+/** A `--model` value: undefined stays undefined, anything else must be a usable model name. */
+export function checkModel(model: string | undefined): string | undefined {
+	if (model === undefined) return undefined;
+	if (!model) throw new UsageError("--model needs a value");
+	const problem = modelProblem(model);
+	if (problem) throw new UsageError(`--model ${problem}`);
+	return model;
+}
+
+/** The arguments that give `agent` the model, "" without one; an agent without a model flag cannot take one. */
+export function modelArgs(agent: Agent, model: string | undefined): string {
+	if (model === undefined) return "";
+	checkModel(model);
+	if (!agent.model) throw new UsageError(`Agent "${agent.name}" cannot take a model: set "model" to its model flag (for example "--model") in agents.json`);
+	return ` ${agent.model} ${shellQuote(model)}`;
+}
 
 /** Parse a JSON object config file; any problem is a UsageError naming the file. */
 export function readConfigObject(file: string): Record<string, unknown> {
@@ -43,14 +74,17 @@ export function readConfigObject(file: string): Record<string, unknown> {
 export const RESERVED_NAMES = ["send", "unwatch"];
 export const RESERVED_NOTE = '"send" and "unwatch" are /split subcommands';
 
-/** Built-in agents plus `{ "<name>": { "exec": "...", "format": "pi" | "claude" | null } }` from the config file. */
+/** Built-in agents plus `{ "<name>": { "exec": "...", "format": "pi" | "claude" | null, "model"?: "--model" } }` from the config file. */
 export function listAgents(configFile?: string): Agent[] {
 	const agents: Record<string, Omit<Agent, "name">> = { ...BUILTIN };
 	if (configFile && existsSync(configFile)) {
-		const extra = readConfigObject(configFile) as Record<string, { exec: string; format?: SourceKind | null }>;
+		const extra = readConfigObject(configFile) as Record<string, { exec: string; format?: SourceKind | null; model?: unknown }>;
 		for (const [key, value] of Object.entries(extra)) {
 			if (RESERVED_NAMES.includes(key)) throw new UsageError(`Agent "${key}" cannot be used: ${RESERVED_NOTE}; rename it in agents.json`);
-			agents[key] = { exec: value.exec, format: value.format ?? null };
+			if (value?.model !== undefined && (typeof value.model !== "string" || !MODEL_FLAG.test(value.model))) {
+				throw new UsageError(`Agent "${key}" "model" must be the flag that takes a model, like "--model" (agents.json)`);
+			}
+			agents[key] = { exec: value.exec, format: value.format ?? null, ...(value.model !== undefined ? { model: value.model as string } : {}) };
 		}
 	}
 	return Object.keys(agents)
@@ -130,21 +164,24 @@ export function prepareTarget(opts: {
 	branched?: string;
 	outDir: string;
 	newId?: () => string;
+	/** Model the agent starts with, passed with its model flag right after its command. */
+	model?: string;
 }): Target {
 	const { agent, session, cutId } = opts;
+	const exec = agent.exec + modelArgs(agent, opts.model);
 	if (agent.format === session.kind && session.kind !== "agy") {
 		if (session.kind === "pi") {
 			if (!opts.branched) throw new Error("Pi to Pi splits need the branched session file");
-			return { command: `${agent.exec} --session ${shellQuote(opts.branched)}` };
+			return { command: `${exec} --session ${shellQuote(opts.branched)}` };
 		}
 		const newId = (opts.newId ?? randomUUID)();
 		writeClaudeBranch(session, cutId, newId);
-		return { command: `${agent.exec} --resume ${shellQuote(newId)}` };
+		return { command: `${exec} --resume ${shellQuote(newId)}` };
 	}
 	mkdirSync(opts.outDir, { recursive: true });
 	const transcript = join(opts.outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${session.kind}-transcript.md`);
 	writeFileSync(transcript, renderTranscript(session, cutId));
-	return { command: agent.exec, transcript };
+	return { command: exec, transcript };
 }
 
 export interface HerdrResult {
