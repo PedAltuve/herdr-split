@@ -91,7 +91,7 @@ export const COMMANDS: CommandDoc[] = [
 			"                   (--session <file> | --session-id <id>) [--name <name>] [--prompt <text>]",
 			"                   [--source-agent <name>] [--ratio 0.5] [--no-focus]",
 		],
-		summary: "Split and pick the branch point with fzf in the new pane (Claude Code, agy).",
+		summary: "Split and pick the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).",
 		options: [{ name: "agent" }, { name: "source-kind", required: true }, { name: "session" }, { name: "session-id" }, { name: "args-from-transcript" }, ...SPLIT_OPTIONS],
 		hidden: ["source-pane", "watch"],
 	},

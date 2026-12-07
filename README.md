@@ -216,7 +216,7 @@ herdr-split note --link <name> --from <name> --text <text>
 ```
 
 - `launch`: Split at a branch point the adapter already chose (Pi).
-- `split`: Split and pick the branch point with fzf in the new pane (Claude Code, agy).
+- `split`: Split and pick the branch point with fzf in the new pane (Claude Code, agy; a Pi session into Pi or gentle-shell needs /split).
 - `agents`: List the known agents and the command each one runs.
 - `roles`: List the known roles (name, agent, prompt, source), then the ignored role files and why.
 - `help`: Show this help, as JSON, or as the /split usage line.
