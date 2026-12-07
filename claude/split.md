@@ -1,6 +1,6 @@
 ---
 description: Branch this conversation into another agent in a new Herdr pane
-argument-hint: <agent|role> [<role>] [--name <name>] [--watch[=every-turn]] [<prompt>] | send [<name>] | unwatch [<name>]
+argument-hint: <agent|role> [<role>] [--name <name>] [--from] [--watch[=every-turn]] [<prompt>] | send [<name>] | unwatch [<name>]
 allowed-tools: Bash(herdr-split split:*)
 ---
 

@@ -107,6 +107,7 @@ export const OPTIONS = {
 	prompt: { type: "string" },
 	"prompt-file": { type: "string" },
 	"args-from-transcript": { type: "boolean", default: false },
+	pick: { type: "boolean", default: false },
 	"source-kind": { type: "string" },
 	session: { type: "string" },
 	"session-id": { type: "string" },
@@ -248,8 +249,8 @@ async function transcriptWatchCommand({ command, words }: WatchCommand, values: 
 
 /** The agent, role, name and prompt typed after `/split`, read from the Claude Code or agy transcript; never from the command line. */
 function argsFromTranscript(values: Values, kind: SourceKind, file: string): Values | WatchCommand {
-	if (values.agent || values.role || values.name || values.prompt !== undefined) {
-		throw new UsageError("--args-from-transcript cannot be combined with --agent, --role, --name or --prompt");
+	if (values.agent || values.role || values.name || values.prompt !== undefined || values.pick) {
+		throw new UsageError("--args-from-transcript cannot be combined with --agent, --role, --name, --prompt or --pick");
 	}
 	if (kind !== "claude" && kind !== "agy") throw new UsageError("--args-from-transcript needs --source-kind claude or agy");
 	const args = lastSplitArgs(readSession(kind, file));
@@ -264,7 +265,7 @@ function argsFromTranscript(values: Values, kind: SourceKind, file: string): Val
 	try {
 		const parsed = parseSplitCommand(args, agents, roles);
 		if (!parsed.agent) throw new UsageError("An agent or role is required");
-		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt, watch: parsed.watch, bareWatch: parsed.bare === true };
+		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, prompt: parsed.prompt, watch: parsed.watch, pick: parsed.from === true, bareWatch: parsed.bare === true };
 		target(next);
 		return next;
 	} catch (error) {
@@ -330,6 +331,7 @@ async function split(values: Values): Promise<number> {
 		"--session", file,
 		"--source-pane", src,
 		"--source-agent", source,
+		...(values.pick ? ["--pick"] : []),
 		...(promptFile ? ["--prompt-file", promptFile] : []),
 		...(reserved ? ["--watch", reserved.mode, "--link", reserved.link] : []),
 	];
@@ -356,11 +358,13 @@ async function split(values: Values): Promise<number> {
 			watching = ` The watch link could not be opened: ${(error as Error).message}`;
 		}
 	}
-	console.log(`herdr-split: pick the branch point in pane ${pane}; ${agent.name} starts there after you choose.${watching}`);
+	console.log(values.pick
+		? `herdr-split: pick the branch point in pane ${pane}; ${agent.name} starts there after you choose.${watching}`
+		: `herdr-split: ${agent.name} starts in pane ${pane}, branched after the last message.${watching}`);
 	return 0;
 }
 
-/** Runs inside the new pane: choose a turn with fzf, then become the target agent. */
+/** Runs inside the new pane: the last turn, or with --pick a turn chosen with fzf, then become the target agent. */
 async function pick(values: Values): Promise<number> {
 	const { agent: resolved, role, name } = target(values);
 	const agent = resolved!;
@@ -388,20 +392,24 @@ async function pick(values: Values): Promise<number> {
 		}
 	};
 	try {
-		const lines = [...session.turns].reverse().map((t) => `${t.index}\t${t.index}. ${t.prompt.replace(/\t/g, " ")}`);
-		const fzf = spawnSync("fzf", ["--delimiter", "\t", "--with-nth", "2..", "--no-sort", "--header", "Branch after which turn? The branch keeps that turn and everything before it. Esc cancels."], {
-			input: lines.join("\n"),
-			stdio: ["pipe", "pipe", "inherit"],
-			encoding: "utf8",
-		});
-		if (fzf.error) throw new UsageError(`fzf is required for picking: ${fzf.error.message}`);
-		const index = Number(String(fzf.stdout).split("\t")[0]);
-		const turn = session.turns.find((t) => t.index === index);
-		if (fzf.status !== 0 || !turn) {
-			console.error("herdr-split: split cancelled");
-			closeOwnLink();
-			return 130;
+		let turn = session.turns[session.turns.length - 1];
+		if (values.pick) {
+			const lines = [...session.turns].reverse().map((t) => `${t.index}\t${t.index}. ${t.prompt.replace(/\t/g, " ")}`);
+			const fzf = spawnSync("fzf", ["--delimiter", "\t", "--with-nth", "2..", "--no-sort", "--header", "Branch after which turn? The branch keeps that turn and everything before it. Esc cancels."], {
+				input: lines.join("\n"),
+				stdio: ["pipe", "pipe", "inherit"],
+				encoding: "utf8",
+			});
+			if (fzf.error) throw new UsageError(`fzf is required for picking: ${fzf.error.message}`);
+			const index = Number(String(fzf.stdout).split("\t")[0]);
+			turn = session.turns.find((t) => t.index === index);
+			if (fzf.status !== 0 || !turn) {
+				console.error("herdr-split: split cancelled");
+				closeOwnLink();
+				return 130;
+			}
 		}
+		if (!turn) throw new UsageError("The conversation has no messages to branch from yet");
 		const cwd = session.cwd || process.cwd();
 		const plan = prepareTarget({ agent, session, cutId: turn.cutId, outDir: outDir() });
 		spawnNotify(self, splitNotice({ sourcePane: src, sourceAgent: values["source-agent"] || kind, cwd, transcript: plan.transcript, name, role, prompt, watch: ownLink() !== undefined }), name);

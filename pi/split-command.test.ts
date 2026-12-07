@@ -85,7 +85,7 @@ test("the registered /split completions and description include agents from agen
 	const info = splitCommandInfo(config());
 	assert.deepEqual(info.getArgumentCompletions("a")?.map((i) => i.value), ["aider"]);
 	assert.equal(info.description, `Branch this conversation into another agent in a new Herdr pane: ${slashUsage(listAgents(config()), listRoles(undefined, listAgents(config())))}`);
-	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
+	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--from\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
 	assert.match(splitCommandInfo(undefined).description, /: \/split <claude\|codex\|gentle\|pi\|judge> .*roles: judge\)$/);
 });
 
@@ -97,9 +97,9 @@ test("a malformed agents.json does not break registering /split", () => {
 	assert.deepEqual(info.getArgumentCompletions("g")?.map((i) => i.value), ["gentle"]);
 });
 
-test("/split gentle: picks a turn newest-first, branches the Pi session natively and launches", async () => {
+test("/split gentle --from: picks a turn newest-first, branches the Pi session natively and launches", async () => {
 	const { d, log, file } = deps({ pick: "1. first" });
-	await runSplit("gentle", d);
+	await runSplit("gentle --from", d);
 	assert.equal(log.selectTitle, "Branch after which message? The branch keeps it and everything before it.");
 	assert.deepEqual(log.selectOptions, ["2. second", "1. first"]);
 	assert.deepEqual(log.branched, [`${file}@a1`]);
@@ -139,7 +139,7 @@ test("/split outside Herdr explains and launches nothing", async () => {
 
 test("cancelling the picker launches nothing", async () => {
 	const { d, log } = deps({ pick: undefined });
-	await runSplit("claude", d);
+	await runSplit("claude --from", d);
 	assert.deepEqual(log.launched, []);
 	assert.deepEqual(log.notify, [["Split cancelled.", "info"]]);
 });
@@ -458,4 +458,13 @@ test("S1 followup: a project role's watch: never opens a link by itself in Pi; a
 	const onDemand = deps({ cwd: plain.root });
 	await runSplit("plain --watch", onDemand.d);
 	assert.deepEqual(onDemand.log.launched[0]!.slice(-2), ["--watch", "on-demand"]);
+});
+
+test("/split gentle without --from branches after the last message without asking", async () => {
+	const { d, log, file } = deps();
+	await runSplit("gentle", d);
+	assert.equal(log.selectOptions, undefined);
+	assert.deepEqual(log.branched, [`${file}@a2`]);
+	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a2", "--branched", "/sessions/branched.jsonl"]]);
+	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with gentle.", "info"]]);
 });
