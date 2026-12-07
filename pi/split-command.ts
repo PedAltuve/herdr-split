@@ -197,6 +197,7 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		const launchArgs = ["launch", "--agent", first, ...(parsed.role ? ["--role", parsed.role] : []), "--source-kind", "pi", "--session", deps.sessionFile, "--cut", turn.cutId];
 		if (piFormat) launchArgs.push("--branched", deps.branch(deps.sessionFile, turn.cutId));
 		if (parsed.name) launchArgs.push("--name", parsed.name);
+		if (parsed.model) launchArgs.push("--model", parsed.model);
 		if (parsed.watch) launchArgs.push("--watch", resolveWatch(parsed.watch, parsed.bare === true, resolved.role)!);
 		if (parsed.prompt) launchArgs.push("--prompt", parsed.prompt);
 		const { pane, agent, watch, watchError } = await deps.launch(launchArgs);

@@ -27,6 +27,7 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
 /split gentle judge               # an agent plus a role
 /split gentle --name reviewer     # name the split
 /split gentle --from              # choose the branch point (default: after the last message)
+/split claude --model opus        # start the new agent with that model
 /split gentle --name rev --watch  # the split watches this conversation (see Watch)
 /split gentle run a judge on PR X           # a prompt: the new agent acts on it now
 /split gentle judge only review PR 4        # agent + role + prompt
@@ -37,16 +38,16 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
   - From **Claude Code**: the new pane opens an `fzf` picker.
   - From **agy** (Antigravity CLI): the same `fzf` picker.
 - From **agy**, the new agent gets the transcript, not a branched history (see [agy](#agy-antigravity-cli)).
-- Text after the agent (and optional role, `--name`, `--from` and `--watch`) is a [prompt](#prompt) for the new agent.
+- Text after the agent (and optional role, `--name`, `--from`, `--model` and `--watch`) is a [prompt](#prompt) for the new agent.
 - `--watch` and the `/split send` / `/split unwatch` subcommands work from Pi / gentle-shell, Claude Code and agy; see [Watch](#watch).
 - Without arguments, Pi asks for an agent or role and Claude Code replies with the usage. Both list the agents from `herdr-split agents` and the roles from `herdr-split roles`, including your `agents.json`, `roles.json` and [role files](#role-files).
 
 ## Prompt
 
-`/split <agent|role> [<role>] [--name <name>] [--from] [--watch[=every-turn]] [<prompt>]`: everything after the agent (and the optional role, `--name`, `--from` and `--watch`) is a prompt for the new agent.
+`/split <agent|role> [<role>] [--name <name>] [--from] [--model <id>] [--watch[=every-turn]] [<prompt>]`: everything after the agent (and the optional role, `--name`, `--from`, `--model` and `--watch`) is a prompt for the new agent.
 
 - The first word is an agent or a role. The second word is a role only when it names a known role (`/split gentle judge ...`); otherwise it starts the prompt (`/split gentle run a judge on PR X`).
-- `--name <name>`, `--from` and `--watch` are read only before the prompt; from the first prompt word on, everything (including `--name` and `--from`) is literal prompt text. Any other word starting with `-` (for example `/split gentle --security`) starts the prompt too. Control characters (Ctrl-U, ESC, …) are removed from the prompt.
+- `--name <name>`, `--from`, `--model <id>` (or `--model=<id>`) and `--watch` are read only before the prompt; from the first prompt word on, everything (including `--name`, `--from` and `--model`) is literal prompt text. Any other word starting with `-` (for example `/split gentle --security`) starts the prompt too. Control characters (Ctrl-U, ESC, …) are removed from the prompt.
 - The prompt is collapsed to one line (whitespace runs become one space) and may be at most 4000 characters; a longer one exits 2 before any pane is touched.
 - The split notice then ends with the prompt as the instruction to act on now instead of "confirm and wait". With a role, the role's instruction comes first and the prompt follows as additional instruction. The rule not to act on earlier messages and the warning about the original conversation changing files stay.
 - On the CLI it is `--prompt <text>` (`launch`, `split`; `split` hands it to `pick` in the new pane through an owner-only `--prompt-file`, never in the typed command). Pi passes it with `execFile`, so no shell sees it.
@@ -55,6 +56,12 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
 ## Names
 
 `--name <name>` (`^[a-z][a-z0-9_-]{0,31}$`; anything else exits 2 before any pane is touched) labels the new pane with `herdr pane rename`, names the agent with `herdr agent rename` once it is ready (best effort: a failure is logged in the notify log and the notice is still submitted), and the notice tells the agent its name. Without a name nothing is renamed.
+
+## Model
+
+`--model <id>` starts the new agent with that model: the id is appended to the agent's command with the agent's model flag (`--model <id>` for the built-ins `claude`, `gentle`, `pi` and `codex`; see [Adding agents](#adding-agents)). Without it, and without a role model, nothing is passed and the agent starts with its own default. A [role](#roles) can set a `model`; the `--model` flag wins over it. It can be given once.
+
+herdr-split only rejects an empty value, one with spaces or control characters, or one starting with `-` (exit 2 before any pane is touched). It does not know which models exist: the agent reports an unknown model in its own pane. Asking a model (by flag or role) for an agent without a model flag exits 2 before any pane is touched.
 
 ## Roles
 
@@ -73,7 +80,7 @@ A role is a name plus an instruction for the agent that gets the split, and opti
 }
 ```
 
-`agent` is optional; `prompt` is required. A role named like an agent is a configuration error (exit 2) that names it. `send` and `unwatch` are reserved: they are `/split` subcommands (see [Watch](#watch)), so an agent in `agents.json` or a role in `roles.json` with one of those names is a configuration error (exit 2) that says so, and a role file with that name is ignored with the same explanation.
+`agent` and `model` are optional; `prompt` is required. `model` is the model the role's agent starts with (`{ "agent": "claude", "model": "opus", "prompt": "..." }`); `/split <role> --model <id>` overrides it. A role named like an agent is a configuration error (exit 2) that names it. `send` and `unwatch` are reserved: they are `/split` subcommands (see [Watch](#watch)), so an agent in `agents.json` or a role in `roles.json` with one of those names is a configuration error (exit 2) that says so, and a role file with that name is ignored with the same explanation.
 
 ### Role files
 
@@ -92,7 +99,7 @@ Critique the plan discussed so far.
 - List its weakest assumptions, one finding per line, each one usable on its own.
 ```
 
-- The whole body after the optional front-matter is the role's instruction (collapsed to one line in the notice, like a prompt, and in `herdr-split roles`). The front-matter takes `agent` and `watch` (`on-demand` or `every-turn`, see [Watch](#watch)); without `agent` the role splits into the source agent. `herdr-split roles` and `help --json` show a role's `watch`.
+- The whole body after the optional front-matter is the role's instruction (collapsed to one line in the notice, like a prompt, and in `herdr-split roles`). The front-matter takes `agent` and `watch` (`on-demand` or `every-turn`, see [Watch](#watch)), and `model: <id>` (a model id, as in `roles.json`; `--model` wins over it); without `agent` the role splits into the source agent. `herdr-split roles` shows a role's `watch` and `model` (`model=<id>`), and `help --json` lists both.
 - A *project* role's `watch:` never opens a link by itself, because project files come with the repository and a link lets another conversation read yours: without `--watch` there is no link and no watching line in the notice; with a bare `--watch` the project role's `watch:` picks the mode (on-demand when it sets none); `--watch=<mode>` still wins. Personal roles and `roles.json` keep opening a link from `watch:` without the flag.
 - Order: a personal role file overrides `roles.json`, which overrides the built-ins.
 - A project role only adds a new name: a project file named like a personal, `roles.json` or built-in role is ignored with a warning and your role wins, so a cloned repository cannot redefine `judge`.
@@ -201,16 +208,16 @@ Create `~/.config/herdr-split/agents.json` (or under `$XDG_CONFIG_HOME`):
 }
 ```
 
-`exec` starts the agent; `format` is the session format it resumes natively (`"pi"`, `"claude"`) or `null` to get a transcript.
+`exec` starts the agent; `format` is the session format it resumes natively (`"pi"`, `"claude"`) or `null` to get a transcript. `model` is optional: the flag that takes a model, for example `"model": "--model"`, so `--model <id>` (or a role's model) runs `<exec> --model <id>`. The built-ins `claude`, `gentle`, `pi` and `codex` use `--model`. Asking a model for an agent without `model` exits 2 before any pane is touched: `Agent "<name>" cannot take a model: set "model" to its model flag (for example "--model") in agents.json`.
 
 ## CLI reference
 
 ```
 herdr-split launch (--agent <name> | --role <name>) --source-kind pi|claude --session <file> --cut <id>
-                   [--branched <file>] [--name <name>] [--watch on-demand|every-turn] [--prompt <text>]
+                   [--branched <file>] [--name <name>] [--model <id>] [--watch on-demand|every-turn] [--prompt <text>]
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude|agy
-                   (--session <file> | --session-id <id>) [--pick] [--name <name>] [--prompt <text>]
+                   (--session <file> | --session-id <id>) [--pick] [--name <name>] [--model <id>] [--prompt <text>]
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split agents
 herdr-split roles
@@ -225,7 +232,7 @@ herdr-split note --link <name> --from <name> --text <text>
 - `help`: Show this help, as JSON, or as the /split usage line.
 - `note`: Send a finding from an observer to the conversation it watches; it is shown once in the source's next prompt, as a suggestion.
 
-Every command takes only the options listed for it: another option (for example `agents --agent pi` or `note ... --ratio 0.5`) exits 2 with `herdr-split: <command> does not take --<option>` before anything is touched; `--help` works after any command. `--agent` is required unless `--role` is given; it may name an agent or a role. `--role` adds a role to an agent (alone, it uses the role's agent); `--name` names the split; `--prompt` sends the new agent an instruction (see [Prompt](#prompt)); `--args-from-transcript` (Claude Code or agy, replaces `--agent`) reads all of these from the last `/split` in the transcript and cannot be combined with them. `--watch on-demand|every-turn` (`launch`, Pi) opens a [watch link](#watch) to the new split; its mode comes from the role's `watch:` when the flag is absent. `--name` and `--role` can each be given once. A malformed `agents.json` or `roles.json` exits 2 with `Cannot read <path>: <reason>`.
+Every command takes only the options listed for it: another option (for example `agents --agent pi` or `note ... --ratio 0.5`) exits 2 with `herdr-split: <command> does not take --<option>` before anything is touched; `--help` works after any command. `--agent` is required unless `--role` is given; it may name an agent or a role. `--role` adds a role to an agent (alone, it uses the role's agent); `--name` names the split; `--model <id>` starts the new agent with that model (see [Model](#model); it wins over the role's); `--prompt` sends the new agent an instruction (see [Prompt](#prompt)); `--args-from-transcript` (Claude Code or agy, replaces `--agent`) reads all of these from the last `/split` in the transcript and cannot be combined with `--agent`, `--role`, `--name`, `--model`, `--prompt` or `--pick`. `--watch on-demand|every-turn` (`launch`, Pi) opens a [watch link](#watch) to the new split; its mode comes from the role's `watch:` when the flag is absent. `--name`, `--role` and `--model` can each be given once. A malformed `agents.json` or `roles.json` exits 2 with `Cannot read <path>: <reason>`.
 
 `herdr-split help` (or `--help`, `-h`) lists every option and the known agents and roles, including those from `agents.json` and `roles.json`. `herdr-split help --json` gives the same as JSON, so an agent can learn the tool by running it. This section is checked against that help by `core/help.test.ts`.
 

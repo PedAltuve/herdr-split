@@ -3,7 +3,7 @@
  * `<agent|role> [<role>] [--name <name>] [<prompt...>]`.
  */
 import type { Role } from "./roles.ts";
-import { UsageError, type Agent } from "./split.ts";
+import { checkModel, UsageError, type Agent } from "./split.ts";
 
 export const PROMPT_LIMIT = 4000;
 
@@ -18,6 +18,8 @@ export interface SplitCommand {
 	bare?: true;
 	/** `--from`: choose the branch point (otherwise the split branches after the last message). */
 	from?: true;
+	/** `--model <id>`: the model the new agent starts with; wins over the role's. */
+	model?: string;
 	/** One line, at most PROMPT_LIMIT characters. */
 	prompt?: string;
 }
@@ -35,8 +37,8 @@ export function normalizePrompt(text: string | undefined): string | undefined {
 
 /**
  * The first word is an agent or a role. After an agent, the next word is a role only when it names a
- * known role; otherwise it starts the prompt. `--name <name>` (or `--name=<name>`), `--watch[=on-demand|every-turn]` and `--from`
- * (no value) are the options and are read only before the prompt starts; any other word starting with `-` starts the prompt, and
+ * known role; otherwise it starts the prompt. `--name <name>` (or `--name=<name>`), `--watch[=on-demand|every-turn]`, `--from`
+ * (no value) and `--model <id>` (or `--model=<id>`) are the options and are read only before the prompt starts; any other word starting with `-` starts the prompt, and
  * from the first prompt word on, everything is literal prompt text.
  */
 export function parseSplitCommand(text: string, agents: Agent[], roles: Role[]): SplitCommand {
@@ -61,6 +63,11 @@ export function parseSplitCommand(text: string, agents: Agent[], roles: Role[]):
 			if (t !== "--from") throw new UsageError("--from takes no value");
 			if (out.from !== undefined) throw new UsageError("--from can be given only once");
 			out.from = true;
+		} else if (t === "--model" || t.startsWith("--model=")) {
+			const value = t === "--model" ? tokens[++at] : t.slice("--model=".length);
+			if (!value) throw new UsageError("--model needs a value");
+			if (out.model !== undefined) throw new UsageError("--model can be given only once");
+			out.model = checkModel(value);
 		} else if (t.startsWith("-")) break;
 		else if (out.agent === undefined) out.agent = t;
 		else if (!decided && agents.some((a) => a.name === out.agent) && roles.some((r) => r.name === t)) {
