@@ -304,7 +304,7 @@ test("S25: a transcript that lags is detected on the notes path too: no new user
 	// the next turn's user step is not in the transcript yet: it still ends with step 0
 	const lagging = stop([user(0, "q1"), model(1, "r1")]);
 	assert.deepEqual([lagging.status, lagging.stdout], [0, "{}"]);
-	assert.equal(lagging.stderr, "herdr-split: watch-hook: the transcript has no new user step since the last forwarded turn (it lags); the turn was not forwarded\n");
+	assert.equal(lagging.stderr, "herdr-split: watch-hook: link rev: the transcript has no new user step since the last forwarded turn (it lags); the turn was not forwarded\n");
 	assert.deepEqual(turns(sb, "rev").map((t) => t.seq), [1]);
 	// caught up
 	assert.equal(stop([user(0, "q1"), model(1, "r1"), user(2, "q2"), model(3, "r2")]).stderr, "");
@@ -335,4 +335,19 @@ test("S25: every stop failure line ends with the turn was not forwarded, the not
 	const pre = hook(sb, "pre", "not json");
 	assert.match(pre.stderr, /^herdr-split: watch-hook: cannot read the hook input: .+\n$/);
 	assert.doesNotMatch(pre.stderr, new RegExp(NOT_FORWARDED));
+});
+
+// ---- issue #24 S4: with several links, the lag line names the link that lags ----
+
+test("#24 S4: one link lags while another forwards the turn: the lag line names only the lagging link", () => {
+	const sb = sandbox();
+	openFor(sb, "a", "conv1");
+	const stop = () => hook(sb, "stop", { conversationId: "conv1", transcriptPath: transcript(sb, [user(0, "q1"), model(1, "r1")]) });
+	assert.equal(stop().stderr, "");
+	openFor(sb, "b", "conv1");
+	const r = stop();
+	assert.deepEqual([r.status, r.stdout], [0, "{}"]);
+	assert.equal(r.stderr, "herdr-split: watch-hook: link a: the transcript has no new user step since the last forwarded turn (it lags); the turn was not forwarded\n");
+	assert.deepEqual(turns(sb, "a").map((t) => t.prompt), ["q1"]);
+	assert.deepEqual(turns(sb, "b").map((t) => [t.prompt, t.reply]), [["q1", "r1"]]);
 });
