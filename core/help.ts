@@ -129,7 +129,7 @@ export const COMMANDS: CommandDoc[] = [
 		options: [],
 		internal: true,
 	},
-	{ name: "notify", synopsis: [], summary: "Submit the split notice once the agent is ready.", options: [{ name: "pane" }, { name: "notice-file" }, { name: "timeout" }, { name: "name" }], internal: true },
+	{ name: "notify", synopsis: [], summary: "Submit the split notice once the agent is ready; with --once, then wait for its first turn, send its reply to the source as a note and close the watch link and the pane.", options: [{ name: "pane" }, { name: "notice-file" }, { name: "timeout" }, { name: "name" }, { name: "once" }, { name: "agent" }, { name: "source-pane" }, { name: "source-session" }, { name: "link" }, { name: "session" }], internal: true },
 ];
 
 const PUBLIC = COMMANDS.filter((c) => !c.internal);

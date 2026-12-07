@@ -217,8 +217,8 @@ test("S5: --args-from-transcript reads --once from the last /split and conflicts
 	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once\n");
 });
 
-test("S5: other commands reject --once", () => {
-	for (const command of ["agents", "roles", "help", "note", "notify", "watch"]) {
+test("S5: other commands reject --once (notify takes it internally, see once-run.test.ts)", () => {
+	for (const command of ["agents", "roles", "help", "note", "watch"]) {
 		const res = sandbox().run([command, "--once"]);
 		assert.equal(res.status, 2, command);
 		assert.equal(res.stderr, `herdr-split: ${command} does not take --once\n`);
