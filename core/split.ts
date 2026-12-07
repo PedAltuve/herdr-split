@@ -52,6 +52,7 @@ export function checkModel(model: string | undefined): string | undefined {
 /** The arguments that give `agent` the model, "" without one; an agent without a model flag cannot take one. */
 export function modelArgs(agent: Agent, model: string | undefined): string {
 	if (model === undefined) return "";
+	checkModel(model);
 	if (!agent.model) throw new UsageError(`Agent "${agent.name}" cannot take a model: set "model" to its model flag (for example "--model") in agents.json`);
 	return ` ${agent.model} ${shellQuote(model)}`;
 }

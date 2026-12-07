@@ -3,7 +3,7 @@ import { parseSplitCommand } from "../core/command.ts";
 import { readSession } from "../core/sessions.ts";
 import { slashUsage } from "../core/help.ts";
 import { checkName, listRoles, loadRoles, resolveTarget, resolveWatch, type Role } from "../core/roles.ts";
-import { listAgents, type Agent } from "../core/split.ts";
+import { listAgents, modelArgs, type Agent } from "../core/split.ts";
 
 /**
  * Agents and roles for hints only: an unreadable or malformed config falls back to the built-ins
@@ -169,6 +169,8 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		try {
 			checkName(parsed.name);
 			resolved = resolveTarget({ agent: first, role: parsed.role }, deps.configFile, deps.rolesFile, deps.cwd);
+			// An agent without a model flag fails here, before the turn is picked or a session is branched.
+			if (resolved.agent) modelArgs(resolved.agent, parsed.model ?? resolved.role?.model);
 		} catch (error) {
 			deps.notify(error instanceof Error ? error.message : String(error), "error");
 			return;

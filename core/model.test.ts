@@ -108,6 +108,26 @@ test("S3: a model for an agent without a model flag is a UsageError", () => {
 	);
 });
 
+test("model is validated where the command is built, not only by the parsers", () => {
+	assert.throws(
+		() => prepareTarget({ agent: resolveAgent("claude"), session: readSession("pi", piFile()), cutId: "a1", outDir: dir(), model: "a b" }),
+		(e) => e instanceof UsageError && e.message === `--model ${BAD("a b")}`,
+	);
+});
+
+test("the model goes before --resume when claude resumes a native copy", () => {
+	const f = join(dir(), "old.jsonl");
+	writeFileSync(
+		f,
+		jsonl([
+			{ type: "user", uuid: "u", parentUuid: null, sessionId: "old", cwd: "/repo", message: { role: "user", content: "hi" } },
+			{ type: "assistant", uuid: "a", parentUuid: "u", sessionId: "old", message: { role: "assistant", content: [{ type: "text", text: "yo" }] } },
+		]),
+	);
+	const t = prepareTarget({ agent: resolveAgent("claude"), session: readSession("claude", f), cutId: "a", outDir: dir(), newId: () => "new", model: "opus" });
+	assert.equal(t.command, "claude --model 'opus' --resume 'new'");
+});
+
 // ---- S2 roles ----
 
 test("S2: roles.json and role files may set a model; an invalid one is rejected", () => {
@@ -230,6 +250,27 @@ test("S2: pick starts the agent with the flag's model, else the role's", () => {
 		assert.equal(res.status, 0, res.stderr);
 		assert.equal(readFileSync(argsFile, "utf8"), `${expected}\n`);
 	}
+});
+
+test("roles lists the optional key=value tags after the source: watch, then model", () => {
+	const sb = sandbox();
+	writeFileSync(join(sb.cfg, "roles", "both.md"), "---\nagent: claude\nwatch: every-turn\nmodel: haiku\n---\nBe quick.\n");
+	const both = sb.run(["roles"]).stdout.split("\n").find((l) => l.startsWith("both\t"))!.split("\t");
+	assert.deepEqual(both.slice(4), ["watch=every-turn", "model=haiku"]);
+});
+
+test("pick --role <role without agent> runs the source agent with the role's model", () => {
+	const sb = sandbox();
+	writeFileSync(join(sb.cfg, "roles", "fast.md"), "---\nmodel: haiku\n---\nBe quick.\n");
+	const bindir = join(sb.d, "bin");
+	mkdirSync(bindir);
+	const argsFile = join(sb.d, "args");
+	writeFileSync(join(bindir, "codex"), `#!/bin/sh\necho "$*" > ${JSON.stringify(argsFile)}\n`, { mode: 0o755 });
+	const session = piFile();
+	writeFileSync(session, readFileSync(session, "utf8").replace('"cwd":"/repo"', `"cwd":${JSON.stringify(sb.d)}`));
+	const res = spawnSync(BIN, ["pick", "--role", "fast", "--source-kind", "pi", "--session", session, "--source-pane", "w1:p1", "--source-agent", "codex"], { env: { ...sb.env, PATH: `${bindir}:${process.env.PATH}` }, encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(readFileSync(argsFile, "utf8"), "--model haiku\n");
 });
 
 test("S6: roles shows a role's model; help --json shows role models and agent model flags", () => {

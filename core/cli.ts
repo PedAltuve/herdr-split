@@ -380,7 +380,6 @@ async function split(values: Values): Promise<number> {
 /** Runs inside the new pane: the last turn, or with --pick a turn chosen with fzf, then become the target agent. */
 async function pick(values: Values): Promise<number> {
 	const { agent: resolved, role, name, model } = target(values);
-	const agent = resolved!;
 	let prompt = normalizePrompt(values.prompt);
 	if (values["prompt-file"]) {
 		const text = readFileSync(values["prompt-file"], "utf8");
@@ -388,6 +387,8 @@ async function pick(values: Values): Promise<number> {
 		prompt = normalizePrompt(text);
 	}
 	const kind = sourceKind(values["source-kind"]);
+	const agent = resolved ?? sourceAgentFor(values["source-agent"] || kind, kind, configFile());
+	modelArgs(agent, model); // before fzf: a model the agent cannot take fails before the user picks a turn
 	const src = required(values, "source-pane");
 	const self = sourcePane(undefined);
 	const session = readSession(kind, required(values, "session"));

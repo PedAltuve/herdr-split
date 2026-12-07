@@ -107,6 +107,19 @@ test("/split gentle --from: picks a turn newest-first, branches the Pi session n
 	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with gentle.", "info"]]);
 });
 
+test("/split --model for an agent without a model flag fails before any select, branch or launch", async () => {
+	const configFile = join(mkdtempSync(join(tmpdir(), "herdr-split-cfg-")), "agents.json");
+	writeFileSync(configFile, JSON.stringify({ plain: { exec: "plain" } }));
+	const { d, log } = deps({ configFile });
+	let selected = false;
+	d.select = async () => ((selected = true), undefined);
+	await runSplit("plain --from --model opus", d);
+	assert.deepEqual(log.notify, [['Agent "plain" cannot take a model: set "model" to its model flag (for example "--model") in agents.json', "error"]]);
+	assert.deepEqual(log.branched, []);
+	assert.deepEqual(log.launched, []);
+	assert.equal(selected, false);
+});
+
 test("/split gentle --model: launch gets the model, with the native branch", async () => {
 	const { d, log, file } = deps();
 	await runSplit("gentle --model opus review", d);
