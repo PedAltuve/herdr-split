@@ -338,8 +338,8 @@ async function split(values: Values): Promise<number> {
 		"--agent", agent.name,
 		...(role ? ["--role", role.name] : []),
 		...(name ? ["--name", name] : []),
-		// Only the flag: pick reads the role's model from the role, as split did.
-		...(values.model !== undefined ? ["--model", values.model] : []),
+		// The effective model (flag, else role), already checked here: pick launches exactly what split validated.
+		...(model !== undefined ? ["--model", model] : []),
 		"--source-kind", kind,
 		"--session", file,
 		"--source-pane", src,

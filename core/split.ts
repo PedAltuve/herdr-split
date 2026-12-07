@@ -32,11 +32,11 @@ const BUILTIN: Record<string, Omit<Agent, "name">> = {
 const MODEL_FLAG = /^--?[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /**
- * Why a model name cannot be used, or undefined. The agent decides whether it knows the model; this only keeps the value one
- * shell word that no agent can read as another option.
+ * Why a model name cannot be used, or undefined. The agent decides whether it knows the model; this only allows a safe character
+ * set (no quote, backslash or shell metacharacter: fish unescapes inside single quotes) that no agent can read as an option.
  */
 export function modelProblem(model: string): string | undefined {
-	if (/[\s\x00-\x1f\x7f-\x9f]/.test(model) || model.startsWith("-")) return `must have no spaces or control characters and not start with "-", got ${JSON.stringify(model)}`;
+	if (!/^[A-Za-z0-9._:\/@+=][A-Za-z0-9._:\/@+=-]*$/.test(model)) return `must use only letters, digits and . _ : / @ + = -, and not start with "-", got ${JSON.stringify(model)}`;
 	return undefined;
 }
 

@@ -61,7 +61,7 @@ Links `herdr-split` into `~/.local/bin`, adds the `/split` extension to your Pi 
 
 `--model <id>` starts the new agent with that model: the id is appended to the agent's command with the agent's model flag (`--model <id>` for the built-ins `claude`, `gentle`, `pi` and `codex`; see [Adding agents](#adding-agents)). Without it, and without a role model, nothing is passed and the agent starts with its own default. A [role](#roles) can set a `model`; the `--model` flag wins over it. It can be given once.
 
-herdr-split only rejects an empty value, one with spaces or control characters, or one starting with `-` (exit 2 before any pane is touched). It does not know which models exist: the agent reports an unknown model in its own pane. Asking a model (by flag or role) for an agent without a model flag exits 2 before any pane is touched.
+herdr-split only rejects an empty value, one with characters other than letters, digits and `. _ : / @ + =` and `-`, or one starting with `-` (exit 2 before any pane is touched). It does not know which models exist: the agent reports an unknown model in its own pane. Asking a model (by flag or role) for an agent without a model flag exits 2 before any pane is touched.
 
 ## Roles
 

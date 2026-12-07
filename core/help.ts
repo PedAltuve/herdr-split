@@ -18,7 +18,7 @@ const OPTION_DOCS: Record<string, OptionDoc> = {
 	role: { value: "<name>", description: "Role for the new split: its prompt tells the agent what to do. Without an agent, the role's agent (else the source agent) is used." },
 	name: { value: "<name>", description: "Name of the split: labels the pane and the agent, and the notice tells the agent. Must match ^[a-z][a-z0-9_-]{0,31}$." },
 	watch: { value: "on-demand|every-turn", description: "Make the new split observe this conversation (a watch link): turns are announced to it on `/split send` (on-demand) or after every finished turn (every-turn). Wins over a role's `watch:`." },
-	model: { value: "<id>", description: "Model the new agent starts with, passed with the agent's model flag (`--model` for the built-in agents; `\"model\"` in agents.json). Wins over a role's `model`. The agent checks the name; herdr-split rejects spaces, control characters and a leading `-`." },
+	model: { value: "<id>", description: "Model the new agent starts with, passed with the agent's model flag (`--model` for the built-in agents; `\"model\"` in agents.json). Wins over a role's `model`. The agent checks the name; herdr-split accepts only letters, digits and `. _ : / @ + = -`, not starting with `-`." },
 	pick: { description: "Choose the branch point with fzf in the new pane (the CLI counterpart of `/split --from`); without it the split branches after the last message." },
 	prompt: { value: "<text>", description: "Instruction for the new agent to act on now, sent with the split notice. One line (whitespace collapsed), at most 4000 characters." },
 	"prompt-file": { value: "<file>", description: "Internal: read the prompt from this file and delete it (how split hands the prompt to pick without typing it into a shell)." },

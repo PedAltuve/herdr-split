@@ -14,7 +14,7 @@ import { readSession } from "./sessions.ts";
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 const dir = () => mkdtempSync(join(tmpdir(), "herdr-split-model-"));
-const BAD = (v: string) => `must have no spaces or control characters and not start with "-", got ${JSON.stringify(v)}`;
+const BAD = (v: string) => `must use only letters, digits and . _ : / @ + = -, and not start with "-", got ${JSON.stringify(v)}`;
 
 const agents = listAgents();
 const roles = listRoles(undefined, agents);
@@ -51,6 +51,24 @@ test("S5: --model without a value, twice, or with a value starting with - is a U
 	fails("gentle --model --dangerous", `--model ${BAD("--dangerous")}`);
 });
 
+test("S5: quotes, backslashes, ; and $ are rejected (fish unescapes inside single quotes)", () => {
+	const sb = sandbox();
+	const d = dir();
+	mkdirSync(join(d, "roles"));
+	for (const [i, m] of ["x\\';./evil;'", "a\\", "o'3", "$(id)"].entries()) {
+		fails(`gentle --model=${m}`, `--model ${BAD(m)}`);
+		const res = launch(sb, "--agent", "claude", "--model", m);
+		assert.equal(res.status, 2);
+		assert.equal(res.stderr, `herdr-split: --model ${BAD(m)}\n`);
+		writeFileSync(join(d, "roles.json"), JSON.stringify({ r: { prompt: "x", model: m } }));
+		assert.throws(() => listRoles(join(d, "roles.json"), listAgents()), (e) => e instanceof UsageError && e.message === `Role "r" "model" ${BAD(m)} (roles.json)`);
+		writeFileSync(join(d, "roles", `r${i}.md`), `---\nmodel: ${m}\n---\nNo.\n`);
+	}
+	writeFileSync(join(d, "roles.json"), "{}");
+	assert.equal(loadRoles(join(d, "roles.json"), listAgents(), d).skipped.length, 4);
+	assert.deepEqual(sb.readCalls(), []);
+});
+
 // ---- S3/S4/S5 agents and the command ----
 
 test("S3: built-in agents take --model; agents.json sets the flag with \"model\"", () => {
@@ -71,8 +89,8 @@ test("S3: an agents.json model that is not a flag is a UsageError naming the age
 test("S2/S5: the model goes right after the agent's command, shell-quoted, on every branch kind", () => {
 	const pi = prepareTarget({ agent: resolveAgent("gentle"), session: readSession("pi", piFile()), cutId: "a1", branched: "/s/b.jsonl", outDir: dir(), model: "anthropic/claude-opus:high" });
 	assert.equal(pi.command, "gentle-shell --model 'anthropic/claude-opus:high' --session '/s/b.jsonl'");
-	const fresh = prepareTarget({ agent: resolveAgent("codex"), session: readSession("pi", piFile()), cutId: "a1", outDir: dir(), model: "o'3" });
-	assert.equal(fresh.command, "codex --model 'o'\\''3'");
+	const fresh = prepareTarget({ agent: resolveAgent("codex"), session: readSession("pi", piFile()), cutId: "a1", outDir: dir(), model: "gpt-5:high" });
+	assert.equal(fresh.command, "codex --model 'gpt-5:high'");
 	assert.ok(fresh.transcript);
 });
 
