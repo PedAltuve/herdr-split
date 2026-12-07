@@ -19,6 +19,8 @@ export interface Role {
 	watch?: Mode;
 	/** Model the split's agent starts with; the `--model` flag wins over it. */
 	model?: string;
+	/** The split closes itself after its first turn; the `--once` flag wins over it. A project role's `once:` never turns it on by itself (inert there). */
+	once?: boolean;
 	/** Read from `<git root>/.herdr-split/roles/`, which comes with the repository (someone else's): it never opens a link by itself. */
 	project?: true;
 	/** "built-in", or the file the role was read from. */
@@ -109,12 +111,13 @@ export function gitRoot(dir: string): string | undefined {
 	}
 }
 
-/** `---` / `agent: <name>`, `model: <id>` and `watch: <mode>` / `---` then the prompt; returns the reason when the file is not a usable role. */
-function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?: Role["watch"]; model?: string; prompt: string } | string {
+/** `---` / `agent: <name>`, `model: <id>`, `once: true|false` and `watch: <mode>` / `---` then the prompt; returns the reason when the file is not a usable role. */
+function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?: Role["watch"]; model?: string; once?: boolean; prompt: string } | string {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");
 	let agent: string | undefined;
 	let watch: Role["watch"];
 	let model: string | undefined;
+	let once: boolean | undefined;
 	let body = lines;
 	if (lines[0]?.trim() === "---") {
 		const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
@@ -123,7 +126,7 @@ function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?:
 			if (!line.trim()) continue;
 			const pair = /^([A-Za-z_-]+):(.*)$/.exec(line.trim());
 			if (!pair) return `front-matter line "${line.trim()}" is not "key: value"`;
-			if (pair[1] !== "agent" && pair[1] !== "model" && pair[1] !== "watch") return `unknown front-matter key "${pair[1]}" (only "agent", "model" and "watch")`;
+			if (pair[1] !== "agent" && pair[1] !== "model" && pair[1] !== "once" && pair[1] !== "watch") return `unknown front-matter key "${pair[1]}" (only "agent", "model", "once" and "watch")`;
 			const value = pair[2]!.trim();
 			if (!value) return `front-matter "${pair[1]}" needs a value`;
 			if (pair[1] === "agent") agent = value;
@@ -131,6 +134,9 @@ function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?:
 				const problem = modelProblem(value);
 				if (problem) return `front-matter "model" ${problem}`;
 				model = value;
+			} else if (pair[1] === "once") {
+				if (value !== "true" && value !== "false") return `front-matter "once" must be true or false, got "${value}"`;
+				once = value === "true";
 			} else if (value === "on-demand" || value === "every-turn") watch = value;
 			else return `front-matter "watch" must be on-demand or every-turn, got "${value}"`;
 		}
@@ -139,7 +145,7 @@ function parseRoleFile(text: string, agents: Agent[]): { agent?: string; watch?:
 	const prompt = stripControls(body.join("\n"), true).trim();
 	if (!prompt) return "it has no prompt after the front-matter";
 	if (agent !== undefined && !agents.some((a) => a.name === agent)) return `it uses unknown agent "${agent}"`;
-	return { agent, prompt, ...(watch ? { watch } : {}), ...(model ? { model } : {}) };
+	return { agent, prompt, ...(watch ? { watch } : {}), ...(model ? { model } : {}), ...(once !== undefined ? { once } : {}) };
 }
 
 function isSymlink(path: string): boolean {
@@ -188,7 +194,7 @@ function readRoleDir(dir: string, agents: Agent[], project: boolean): { roles: R
 		}
 		const parsed = parseRoleFile(read.text, agents);
 		if (typeof parsed === "string") skip(parsed);
-		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, ...(parsed.watch ? { watch: parsed.watch } : {}), ...(parsed.model ? { model: parsed.model } : {}), source: visible(source) });
+		else roles.push({ name, agent: parsed.agent, prompt: parsed.prompt, ...(parsed.watch ? { watch: parsed.watch } : {}), ...(parsed.model ? { model: parsed.model } : {}), ...(parsed.once !== undefined ? { once: parsed.once } : {}), source: visible(source) });
 	}
 	return { roles, skipped, invalidNames };
 }
@@ -210,7 +216,7 @@ export function loadRoles(
 			.map(([name, role]) => [name, { ...role, source: "built-in" }]),
 	);
 	if (rolesFile && existsSync(rolesFile)) {
-		const extra = readConfigObject(rolesFile) as Record<string, { agent?: unknown; model?: unknown; prompt?: unknown }>;
+		const extra = readConfigObject(rolesFile) as Record<string, { agent?: unknown; model?: unknown; once?: unknown; prompt?: unknown }>;
 		for (const [name, value] of Object.entries(extra)) {
 			if (!NAME_RE.test(name)) throw new UsageError(`Role name "${name}" must match ${NAME_PATTERN} (roles.json)`);
 			if (RESERVED_NAMES.includes(name)) throw new UsageError(`Role "${name}" cannot be used: ${RESERVED_NOTE}; rename it in roles.json`);
@@ -221,7 +227,8 @@ export function loadRoles(
 				const problem = typeof value.model === "string" && value.model ? modelProblem(value.model) : `must be a non-empty string, got ${JSON.stringify(value.model)}`;
 				if (problem) throw new UsageError(`Role "${name}" "model" ${problem} (roles.json)`);
 			}
-			roles[name] = { agent: value.agent as string | undefined, ...(value.model !== undefined ? { model: value.model as string } : {}), prompt: value.prompt, source: rolesFile };
+			if (value.once !== undefined && typeof value.once !== "boolean") throw new UsageError(`Role "${name}" "once" must be true or false, got ${JSON.stringify(value.once)} (roles.json)`);
+			roles[name] = { agent: value.agent as string | undefined, ...(value.model !== undefined ? { model: value.model as string } : {}), ...(value.once !== undefined ? { once: value.once } : {}), prompt: value.prompt, source: rolesFile };
 		}
 	}
 	const skipped: SkippedRole[] = [];
@@ -270,6 +277,19 @@ export function resolveWatch(flag: Mode | undefined, bare: boolean, role: Role |
 	if (flag !== undefined && !bare) return flag;
 	if (bare) return role?.project && role.watch ? role.watch : "on-demand";
 	return role && !role.project ? role.watch : undefined;
+}
+
+/**
+ * Whether the split closes itself after its first turn. The `--once` flag wins; without it, a personal (or roles.json) role's
+ * `once: true` turns it on, and a project role's never does (it comes with the repository, which may be someone else's).
+ */
+export function resolveOnce(flag: boolean, role: Role | undefined): boolean {
+	return flag || (role !== undefined && !role.project && role.once === true);
+}
+
+/** `--once` closes the split after its first turn, so it needs something to do: a prompt or a role (whose prompt is the instruction). */
+export function checkOnce(once: boolean, prompt: string | undefined, role: Role | undefined): void {
+	if (once && !prompt && !role) throw new UsageError("--once needs a prompt or a role: the split closes after its first turn");
 }
 
 /** The usable roles (see loadRoles); skipped role files are left out. */

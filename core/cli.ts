@@ -13,7 +13,7 @@ import { normalizePrompt, parseSplitCommand } from "./command.ts";
 import { acceptedOptions, helpJson, helpText, slashUsage, usageLine } from "./help.ts";
 import { addNote, announce, bindObserver, closeLink, dropPending, drain, forward, linkIsOpen, listOpen, NOTES_HEADER, openLink, recallPrompt, rememberPrompt, retentionDays, stateRoot, type Mode } from "./watch.ts";
 import { agyUserText, conversationId, isSplitInvocation, lastSplitArgs, readSession, type PathEntry, type SourceKind } from "./sessions.ts";
-import { checkName, loadRoles, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
+import { checkName, checkOnce, loadRoles, resolveOnce, resolveTarget, resolveWatch, sourceAgentFor, type Role } from "./roles.ts";
 import {
 	checkModel,
 	listAgents,
@@ -117,6 +117,7 @@ export const OPTIONS = {
 	"prompt-file": { type: "string" },
 	"args-from-transcript": { type: "boolean", default: false },
 	pick: { type: "boolean", default: false },
+	once: { type: "boolean", default: false },
 	"source-kind": { type: "string" },
 	session: { type: "string" },
 	"session-id": { type: "string" },
@@ -205,6 +206,8 @@ async function launch(values: Values): Promise<void> {
 	// A broken config.json is a config error: say so before a pane is opened.
 	if (mode) retentionDays();
 	const prompt = normalizePrompt(values.prompt);
+	const once = resolveOnce(values.once === true, role);
+	checkOnce(once, prompt, role);
 	const kind = sourceKind(values["source-kind"]);
 	const src = sourcePane(values["source-pane"]);
 	const session = readSession(kind, required(values, "session"));
@@ -230,7 +233,7 @@ async function launch(values: Values): Promise<void> {
 	}
 	const notice = splitNotice({ sourcePane: src, sourceAgent: source, cwd, transcript: plan.transcript, name, role, prompt, watch: watch !== undefined });
 	const log = spawnNotify(pane, notice, name);
-	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log, ...(watch ? { watch } : {}), ...(watchError ? { watchError } : {}) }));
+	console.log(JSON.stringify({ pane, agent: agent.name, command: plan.command, transcript: plan.transcript ?? null, log, ...(watch ? { watch } : {}), ...(once ? { once } : {}), ...(watchError ? { watchError } : {}) }));
 }
 
 interface WatchCommand {
@@ -258,8 +261,8 @@ async function transcriptWatchCommand({ command, words }: WatchCommand, values: 
 
 /** The agent, role, name and prompt typed after `/split`, read from the Claude Code or agy transcript; never from the command line. */
 function argsFromTranscript(values: Values, kind: SourceKind, file: string): Values | WatchCommand {
-	if (values.agent || values.role || values.name || values.model !== undefined || values.prompt !== undefined || values.pick) {
-		throw new UsageError("--args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt or --pick");
+	if (values.agent || values.role || values.name || values.model !== undefined || values.prompt !== undefined || values.pick || values.once) {
+		throw new UsageError("--args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once");
 	}
 	if (kind !== "claude" && kind !== "agy") throw new UsageError("--args-from-transcript needs --source-kind claude or agy");
 	const args = lastSplitArgs(readSession(kind, file));
@@ -274,7 +277,7 @@ function argsFromTranscript(values: Values, kind: SourceKind, file: string): Val
 	try {
 		const parsed = parseSplitCommand(args, agents, roles);
 		if (!parsed.agent) throw new UsageError("An agent or role is required");
-		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, model: parsed.model, prompt: parsed.prompt, watch: parsed.watch, pick: parsed.from === true, bareWatch: parsed.bare === true };
+		const next = { ...values, agent: parsed.agent, role: parsed.role, name: parsed.name, model: parsed.model, prompt: parsed.prompt, watch: parsed.watch, pick: parsed.from === true, once: parsed.once === true, bareWatch: parsed.bare === true };
 		target(next);
 		return next;
 	} catch (error) {
@@ -301,6 +304,8 @@ async function split(values: Values): Promise<number> {
 	const mode = watchMode(values, role);
 	// A broken config.json is a config error: say so before a pane is opened.
 	if (mode) retentionDays();
+	const once = resolveOnce(values.once === true, role);
+	checkOnce(once, prompt, role);
 	const src = sourcePane(values["source-pane"]);
 	if (!file) throw new UsageError("--session or --session-id is required");
 	const session = readSession(kind, file);
@@ -345,6 +350,8 @@ async function split(values: Values): Promise<number> {
 		"--source-pane", src,
 		"--source-agent", source,
 		...(values.pick ? ["--pick"] : []),
+		// The effective once (flag, else a personal role's), so pick does not re-derive it from a project role.
+		...(once ? ["--once"] : []),
 		...(promptFile ? ["--prompt-file", promptFile] : []),
 		...(reserved ? ["--watch", reserved.mode, "--link", reserved.link] : []),
 	];
@@ -386,6 +393,9 @@ async function pick(values: Values): Promise<number> {
 		unlinkSync(values["prompt-file"]);
 		prompt = normalizePrompt(text);
 	}
+	// Before fzf: a split that would close after a turn it never has fails before the user picks one.
+	const once = resolveOnce(values.once === true, role);
+	checkOnce(once, prompt, role);
 	const kind = sourceKind(values["source-kind"]);
 	const agent = resolved ?? sourceAgentFor(values["source-agent"] || kind, kind, configFile());
 	modelArgs(agent, model); // before fzf: a model the agent cannot take fails before the user picks a turn
@@ -718,7 +728,7 @@ export async function main(argv: string[]): Promise<number> {
 			for (const s of skipped) console.error(`herdr-split: ignoring ${s.source}: ${s.reason}`);
 			// A role file's body is Markdown over several lines; roles.json and built-in prompts stay as they are.
 			const shown = (r: Role) => (r.source === "built-in" || r.source === rolesFile ? r.prompt : r.prompt.replace(/\s+/g, " ").trim());
-			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}${r.watch ? `\twatch=${r.watch}` : ""}${r.model ? `\tmodel=${r.model}` : ""}`);
+			for (const r of roles) console.log(`${r.name}\t${r.agent ?? "-"}\t${shown(r)}\t${r.source}${r.watch ? `\twatch=${r.watch}` : ""}${r.model ? `\tmodel=${r.model}` : ""}${r.once ? "\tonce=true" : ""}`);
 			for (const s of skipped) console.log(`${s.name}\t-\tignored: ${s.reason}\t${s.source}`);
 		} else if (command === "agents") {
 			for (const a of listAgents(configFile())) console.log(`${a.name}\t${a.exec}`);
