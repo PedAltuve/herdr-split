@@ -42,7 +42,7 @@ test("S3: every command rejects an option it does not use: exit 2, one clear lin
 		[["note", "--link", "rev", "--from", "obs", "--text", "hi", "--ratio", "0.5"], "note", "ratio"],
 		[["note", "--link", "rev", "--from", "obs", "--text", "hi", "--agent", "pi"], "note", "agent"],
 		[["pick", "--agent", "pi", "--ratio", "0.5"], "pick", "ratio"],
-		[["notify", "--pane", "w1:p7", "--notice-file", "/x", "--agent", "pi"], "notify", "agent"],
+		[["notify", "--pane", "w1:p7", "--notice-file", "/x", "--role", "judge"], "notify", "role"],
 		[["watch", "list", "--agent", "pi"], "watch", "agent"],
 		[["watch", "send", "--link", "rev", "--text", "x"], "watch", "text"],
 		[["watch-hook", "claude", "prompt", "--link", "rev"], "watch-hook", "link"],

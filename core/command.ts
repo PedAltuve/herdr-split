@@ -20,6 +20,8 @@ export interface SplitCommand {
 	from?: true;
 	/** `--model <id>`: the model the new agent starts with; wins over the role's. */
 	model?: string;
+	/** `--once`: the split closes itself after its first turn (needs a prompt or a role). */
+	once?: true;
 	/** One line, at most PROMPT_LIMIT characters. */
 	prompt?: string;
 }
@@ -38,7 +40,7 @@ export function normalizePrompt(text: string | undefined): string | undefined {
 /**
  * The first word is an agent or a role. After an agent, the next word is a role only when it names a
  * known role; otherwise it starts the prompt. `--name <name>` (or `--name=<name>`), `--watch[=on-demand|every-turn]`, `--from`
- * (no value) and `--model <id>` (or `--model=<id>`) are the options and are read only before the prompt starts; any other word starting with `-` starts the prompt, and
+ * and `--once` (no value) and `--model <id>` (or `--model=<id>`) are the options and are read only before the prompt starts; any other word starting with `-` starts the prompt, and
  * from the first prompt word on, everything is literal prompt text.
  */
 export function parseSplitCommand(text: string, agents: Agent[], roles: Role[]): SplitCommand {
@@ -63,6 +65,10 @@ export function parseSplitCommand(text: string, agents: Agent[], roles: Role[]):
 			if (t !== "--from") throw new UsageError("--from takes no value");
 			if (out.from !== undefined) throw new UsageError("--from can be given only once");
 			out.from = true;
+		} else if (t === "--once" || t.startsWith("--once=")) {
+			if (t !== "--once") throw new UsageError("--once takes no value");
+			if (out.once !== undefined) throw new UsageError("--once can be given only once");
+			out.once = true;
 		} else if (t === "--model" || t.startsWith("--model=")) {
 			const value = t === "--model" ? tokens[++at] : t.slice("--model=".length);
 			if (!value) throw new UsageError("--model needs a value");

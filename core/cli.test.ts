@@ -460,7 +460,7 @@ const hi = { type: "user", uuid: "u", parentUuid: null, sessionId: "sid", cwd: "
 const fromTranscript = (sb: ReturnType<typeof sandbox>, rows: unknown[], ...extra: string[]) =>
 	spawnSync(BIN, ["split", "--source-kind", "claude", "--session-id", "sid", "--source-agent", "claude", "--args-from-transcript", ...extra], { env: { ...sb.env, CLAUDE_CONFIG_DIR: claudeHome(sb, rows) }, encoding: "utf8" });
 
-const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--model <id>] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: claude|codex|gentle|pi; roles: judge)";
+const SLASH = "/split <claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--model <id>] [--once] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: claude|codex|gentle|pi; roles: judge)";
 
 const NOT_SPLIT = "The last user message in the Claude Code transcript is not a /split invocation";
 
@@ -617,7 +617,7 @@ test("S3: a transcript without a /split entry, or --args-from-transcript with ex
 	assert.equal(none.stderr, `herdr-split: ${NOT_SPLIT}\nherdr-split: usage: ${SLASH}\n`);
 	const mixed = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle")], "--agent", "pi");
 	assert.equal(mixed.status, 2);
-	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt or --pick\n");
+	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once\n");
 	const pi = spawnSync(BIN, ["split", "--source-kind", "pi", "--session", piSession(sb.dir), "--args-from-transcript"], { env: sb.env, encoding: "utf8" });
 	assert.equal(pi.status, 2);
 	assert.equal(pi.stderr, "herdr-split: --args-from-transcript needs --source-kind claude or agy\n");
@@ -1224,7 +1224,7 @@ test("S1/agy: text the model adds to the command is ignored; the transcript line
 	assert.match(sb.readCalls().find((c) => c[1] === "run")![3]!, /'pick' '--agent' 'pi' '--name' 'critic' '--source-kind' 'agy'/);
 	const refused = fromAgy(sandbox(), agyHi, ["--agent", "claude"]);
 	assert.equal(refused.status, 2);
-	assert.match(refused.stderr, /^herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt or --pick\n$/);
+	assert.match(refused.stderr, /^herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once\n$/);
 });
 
 test("S1/agy: the last user step must be the /split; an older /split or no /split is refused with the usage", () => {
@@ -1599,6 +1599,6 @@ test("split-from S4: --args-from-transcript combined with --pick exits 2 before 
 	const res = fromTranscript(sb, [hi, slashEntry("s1", "u", "gentle")], "--pick");
 	assert.equal(res.status, 2);
 	assert.equal(res.stdout, "");
-	assert.equal(res.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt or --pick\n");
+	assert.equal(res.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once\n");
 	assert.deepEqual(sb.readCalls(), []);
 });

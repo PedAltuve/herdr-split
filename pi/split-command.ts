@@ -2,7 +2,7 @@
 import { parseSplitCommand } from "../core/command.ts";
 import { readSession } from "../core/sessions.ts";
 import { slashUsage } from "../core/help.ts";
-import { checkName, listRoles, loadRoles, resolveTarget, resolveWatch, type Role } from "../core/roles.ts";
+import { checkName, checkOnce, listRoles, loadRoles, resolveOnce, resolveTarget, resolveWatch, type Role } from "../core/roles.ts";
 import { listAgents, modelArgs, type Agent } from "../core/split.ts";
 
 /**
@@ -95,6 +95,8 @@ interface OpenLink {
 	name?: string;
 	observer: string;
 	mode: string;
+	/** A mailbox only carries a once split's note back to this conversation: it is not a watch link. */
+	mailbox?: true;
 }
 
 const withoutPrefix = (text: string) => text.trim().replace(/^herdr-split: /, "");
@@ -103,7 +105,7 @@ const withoutPrefix = (text: string) => text.trim().replace(/^herdr-split: /, ""
 async function chooseLink(deps: SplitDeps, name: string | undefined): Promise<OpenLink | undefined> {
 	const listed = await deps.cli(["watch", "list", "--source-pane", deps.env.HERDR_PANE_ID!, "--source-session", deps.sessionFile]);
 	if (listed.code !== 0) throw new Error(withoutPrefix(listed.err || listed.out));
-	const links = (JSON.parse(listed.out) as OpenLink[]).filter((l) => name === undefined || l.name === name || l.link === name);
+	const links = (JSON.parse(listed.out) as OpenLink[]).filter((l) => !l.mailbox).filter((l) => name === undefined || l.name === name || l.link === name);
 	if (links.length === 0) {
 		deps.notify(name === undefined ? "No watch link is open for this conversation. Start one with /split <agent> --watch." : `No open watch link named "${name}" for this conversation.`, "error");
 		return undefined;
@@ -171,6 +173,8 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 			resolved = resolveTarget({ agent: first, role: parsed.role }, deps.configFile, deps.rolesFile, deps.cwd);
 			// An agent without a model flag fails here, before the turn is picked or a session is branched.
 			if (resolved.agent) modelArgs(resolved.agent, parsed.model ?? resolved.role?.model);
+			// --once with nothing to do fails here too, before the turn is picked or a session is branched.
+			checkOnce(resolveOnce(parsed.once === true, resolved.role), parsed.prompt, resolved.role);
 		} catch (error) {
 			deps.notify(error instanceof Error ? error.message : String(error), "error");
 			return;
@@ -200,6 +204,7 @@ export async function runSplit(args: string, deps: SplitDeps): Promise<void> {
 		if (piFormat) launchArgs.push("--branched", deps.branch(deps.sessionFile, turn.cutId));
 		if (parsed.name) launchArgs.push("--name", parsed.name);
 		if (parsed.model) launchArgs.push("--model", parsed.model);
+		if (parsed.once) launchArgs.push("--once");
 		if (parsed.watch) launchArgs.push("--watch", resolveWatch(parsed.watch, parsed.bare === true, resolved.role)!);
 		if (parsed.prompt) launchArgs.push("--prompt", parsed.prompt);
 		const { pane, agent, watch, watchError } = await deps.launch(launchArgs);

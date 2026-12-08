@@ -4,7 +4,8 @@
  * truncated native Claude copy, and render a markdown transcript for cross-agent splits.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 export type SourceKind = "pi" | "claude" | "agy";
@@ -290,4 +291,23 @@ export function conversationId(kind: SourceKind, file: string, id?: string): str
 	const parts = file.split(/[\\/]/);
 	const at = parts.length - 4;
 	return at >= 0 && parts.slice(at + 1).join("/") === ".system_generated/logs/transcript.jsonl" ? parts[at] : undefined;
+}
+
+/** Find a Claude Code transcript by session id under ~/.claude/projects/<project>/<id>.jsonl; throws when there is none. */
+export function findClaudeSession(id: string): string {
+	const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+	for (const project of existsSync(root) ? readdirSync(root) : []) {
+		const file = join(root, project, `${id}.jsonl`);
+		if (existsSync(file)) return file;
+	}
+	throw new Error(`No Claude Code session ${id} under ${root}`);
+}
+
+/** Find an agy (Antigravity CLI) transcript by conversation id under <brain>/<id>/.system_generated/logs/transcript.jsonl; throws when there is none. */
+export function findAgySession(id: string): string {
+	if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) throw new Error("Invalid agy conversation id");
+	const brain = process.env.HERDR_SPLIT_AGY_BRAIN || join(homedir(), ".gemini", "antigravity-cli", "brain");
+	const file = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
+	if (!existsSync(file)) throw new Error(`No agy session ${id} under ${brain}`);
+	return file;
 }

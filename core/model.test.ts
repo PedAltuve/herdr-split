@@ -233,7 +233,7 @@ test("S2: split hands --model to pick; from the Claude transcript /split <agent>
 	assert.match(sb2.readCalls().find((c) => c[1] === "run")![3]!, /'pick' '--agent' 'codex' '--model' 'o3' '--source-kind' 'claude'/);
 	const mixed = sb2.run(["split", "--source-kind", "claude", "--session", t, "--model", "o3", "--args-from-transcript"]);
 	assert.equal(mixed.status, 2);
-	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt or --pick\n");
+	assert.equal(mixed.stderr, "herdr-split: --args-from-transcript cannot be combined with --agent, --role, --name, --model, --prompt, --pick or --once\n");
 });
 
 test("S2: pick starts the agent with the flag's model, else the role's", () => {

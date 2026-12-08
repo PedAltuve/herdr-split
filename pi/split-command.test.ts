@@ -85,7 +85,7 @@ test("the registered /split completions and description include agents from agen
 	const info = splitCommandInfo(config());
 	assert.deepEqual(info.getArgumentCompletions("a")?.map((i) => i.value), ["aider"]);
 	assert.equal(info.description, `Branch this conversation into another agent in a new Herdr pane: ${slashUsage(listAgents(config()), listRoles(undefined, listAgents(config())))}`);
-	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
+	assert.match(info.description, /\/split <aider\|claude\|codex\|gentle\|pi\|judge> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--once\] \[--watch\[=every-turn\]\] \[<prompt>\]/);
 	assert.match(splitCommandInfo(undefined).description, /: \/split <claude\|codex\|gentle\|pi\|judge> .*roles: judge\)$/);
 });
 
@@ -486,4 +486,32 @@ test("/split gentle without --from branches after the last message without askin
 	assert.deepEqual(log.branched, [`${file}@a2`]);
 	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a2", "--branched", "/sessions/branched.jsonl"]]);
 	assert.deepEqual(log.notify, [["Split opened in pane w1:p5 with gentle.", "info"]]);
+});
+
+test("S5: /split gentle --once review passes --once to launch (after --model, before --prompt)", async () => {
+	const { d, log, file } = deps();
+	await runSplit("gentle --model opus --once review", d);
+	assert.deepEqual(log.launched, [["launch", "--agent", "gentle", "--source-kind", "pi", "--session", file, "--cut", "a2", "--branched", "/sessions/branched.jsonl", "--model", "opus", "--once", "--prompt", "review"]]);
+	const role = deps();
+	await runSplit("judge --once", role.d);
+	assert.equal(role.log.launched.length, 1);
+	assert.ok(role.log.launched[0]!.includes("--once"));
+});
+
+test("S2: /split gentle --once without a prompt or a role is refused before anything is branched or launched", async () => {
+	const { d, log } = deps();
+	await runSplit("gentle --once", d);
+	assert.deepEqual(log.launched, []);
+	assert.deepEqual(log.branched, []);
+	assert.deepEqual(log.notify, [["--once needs a prompt or a role: the split closes after its first turn", "error"]]);
+});
+
+test("S5 preserve: without --once launch gets no --once; --once=x is rejected", async () => {
+	const { d, log } = deps();
+	await runSplit("gentle --from review", d);
+	assert.ok(!log.launched[0]!.includes("--once"));
+	const bad = deps();
+	await runSplit("gentle --once=x review", bad.d);
+	assert.deepEqual(bad.log.launched, []);
+	assert.deepEqual(bad.log.notify, [["--once takes no value", "error"]]);
 });

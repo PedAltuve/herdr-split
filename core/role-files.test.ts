@@ -113,7 +113,7 @@ test("S4: invalid role files are skipped with their reason, others still load", 
 		{ name: "empty", source: p("empty.md"), reason: "it has no prompt after the front-matter" },
 		{ name: "ghost", source: p("ghost.md"), reason: 'it uses unknown agent "vim"' },
 		{ name: "junk", source: p("junk.md"), reason: 'front-matter line "not a pair" is not "key: value"' },
-		{ name: "odd", source: p("odd.md"), reason: 'unknown front-matter key "color" (only "agent", "model" and "watch")' },
+		{ name: "odd", source: p("odd.md"), reason: 'unknown front-matter key "color" (only "agent", "model", "once" and "watch")' },
 		{ name: "open", source: p("open.md"), reason: "the front-matter is not closed with ---" },
 		{ name: "pi", source: p("pi.md"), reason: "it has the same name as an agent" },
 	]);

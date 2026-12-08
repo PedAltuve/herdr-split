@@ -11,7 +11,7 @@ import { listRoles } from "./roles.ts";
 import { listAgents } from "./split.ts";
 
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
-const SLASH = "/split <aider|claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--model <id>] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: aider|claude|codex|gentle|pi; roles: judge)";
+const SLASH = "/split <aider|claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--model <id>] [--once] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: aider|claude|codex|gentle|pi; roles: judge)";
 const README = fileURLToPath(new URL("../README.md", import.meta.url));
 
 /** Run the CLI with a config dir that adds one agent. */
@@ -196,7 +196,7 @@ test("S1/S10: help, help --json and the README document --watch, send, unwatch, 
 	const text = run("help").stdout;
 	assert.match(text, /--watch on-demand\|every-turn +Make the new split observe this conversation/);
 	assert.match(text, /\[--watch on-demand\|every-turn\]/);
-	assert.match(text, /\/split <.*> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--watch\[=every-turn\]\] \[<prompt>\] \| \/split send \[<name>\] \| \/split unwatch \[<name>\] \(agents:/);
+	assert.match(text, /\/split <.*> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--once\] \[--watch\[=every-turn\]\] \[<prompt>\] \| \/split send \[<name>\] \| \/split unwatch \[<name>\] \(agents:/);
 	const doc = JSON.parse(run("help", "--json").stdout);
 	assert.ok(doc.commands[0].options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"));
 	assert.ok(!doc.commands.find((c: { name: string }) => c.name === "split").options.some((o: { flag: string }) => o.flag === "--watch"));
