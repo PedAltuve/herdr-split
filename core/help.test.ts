@@ -196,10 +196,14 @@ test("S1/S10: help, help --json and the README document --watch, send, unwatch, 
 	const text = run("help").stdout;
 	assert.match(text, /--watch on-demand\|every-turn +Make the new split observe this conversation/);
 	assert.match(text, /\[--watch on-demand\|every-turn\]/);
+	assert.match(text, /herdr-split split[\s\S]*?\[--watch on-demand\|every-turn\][\s\S]*?herdr-split agents/);
 	assert.match(text, /\/split <.*> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--once\] \[--watch\[=every-turn\]\] \[<prompt>\] \| \/split send \[<name>\] \| \/split unwatch \[<name>\] \(agents:/);
 	const doc = JSON.parse(run("help", "--json").stdout);
-	assert.ok(doc.commands[0].options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"));
-	assert.ok(!doc.commands.find((c: { name: string }) => c.name === "split").options.some((o: { flag: string }) => o.flag === "--watch"));
+	for (const name of ["launch", "split"]) {
+		const cmd = doc.commands.find((c: { name: string }) => c.name === name);
+		assert.ok(cmd.options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"), `${name} misses --watch option`);
+		assert.match(cmd.synopsis, /\[--watch on-demand\|every-turn\]/, `${name} synopsis misses --watch`);
+	}
 	const readme = readFileSync(README, "utf8");
 	assert.match(readme, /^## Watch$/m);
 	const watch = readme.split("\n## Watch\n")[1]!.split("\n## ")[0]!;

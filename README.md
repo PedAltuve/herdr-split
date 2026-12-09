@@ -235,7 +235,7 @@ herdr-split launch (--agent <name> | --role <name>) --source-kind pi|claude --se
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split split  (--agent <name> | --role <name> | --args-from-transcript) --source-kind pi|claude|agy
                    (--session <file> | --session-id <id>) [--pick] [--name <name>] [--model <id>] [--once]
-                   [--prompt <text>]
+                   [--watch on-demand|every-turn] [--prompt <text>]
                    [--source-agent <name>] [--ratio 0.5] [--no-focus]
 herdr-split agents
 herdr-split roles
