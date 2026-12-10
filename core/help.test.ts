@@ -13,6 +13,7 @@ import { listAgents } from "./split.ts";
 const BIN = fileURLToPath(new URL("../bin/herdr-split", import.meta.url));
 const SLASH = "/split <aider|claude|codex|gentle|pi|judge> [<role>] [--name <name>] [--from] [--model <id>] [--once] [--watch[=every-turn]] [<prompt>] | /split send [<name>] | /split unwatch [<name>] (agents: aider|claude|codex|gentle|pi; roles: judge)";
 const README = fileURLToPath(new URL("../README.md", import.meta.url));
+const DOC = (name: string) => fileURLToPath(new URL(`../docs/${name}`, import.meta.url));
 
 /** Run the CLI with a config dir that adds one agent. */
 function run(...args: string[]) {
@@ -122,12 +123,12 @@ test("agents without help flags keeps its output", () => {
 	assert.equal(r.stdout, "aider\taider\nclaude\tclaude\ncodex\tcodex\ngentle\tgentle-shell\npi\tpi\n");
 });
 
-test("drift: the README CLI reference matches the table", () => {
-	const readme = readFileSync(README, "utf8");
-	const section = readme.split("## CLI reference")[1]!.split("\n## ")[0]!;
+test("drift: the docs/reference.md CLI reference matches the table", () => {
+	const reference = readFileSync(DOC("reference.md"), "utf8");
+	const section = reference.split("## CLI reference")[1]!.split("\n## ")[0]!;
 	const block = section.split("```")[1]!.replace(/^\n/, "");
 	assert.equal(block, synopsis().join("\n") + "\n");
-	for (const c of COMMANDS.filter((c) => !c.internal)) assert.ok(section.includes(`- \`${c.name}\`: ${c.summary}`), `README misses ${c.name}`);
+	for (const c of COMMANDS.filter((c) => !c.internal)) assert.ok(section.includes(`- \`${c.name}\`: ${c.summary}`), `docs/reference.md misses ${c.name}`);
 });
 
 test("drift: the README usage shows /split with exactly the built-in agents and roles, and --name", () => {
@@ -145,11 +146,12 @@ test("drift: the README usage shows /split with exactly the built-in agents and 
 	assert.ok(withPrompt.length > 0, "README usage needs an example ending in a free-text prompt");
 });
 
-test("drift: the README documents roles.json and every option the table lists", () => {
-	const readme = readFileSync(README, "utf8");
-	assert.match(readme, /roles\.json/);
-	assert.match(readme, /## Roles/);
-	for (const name of Object.keys(OPTIONS).filter((n) => ["name", "role"].includes(n))) assert.ok(readme.includes(`--${name}`), `README misses --${name}`);
+test("drift: the docs document roles.json and every option the table lists", () => {
+	const roles = readFileSync(DOC("roles.md"), "utf8");
+	const reference = readFileSync(DOC("reference.md"), "utf8");
+	assert.match(roles, /roles\.json/);
+	assert.match(roles, /^# Roles$/m);
+	for (const name of Object.keys(OPTIONS).filter((n) => ["name", "role"].includes(n))) assert.ok(reference.includes(`--${name}`), `docs/reference.md misses --${name}`);
 });
 
 test("roles without help flags lists the roles from roles.json too", () => {
@@ -168,12 +170,12 @@ test("--help with --json after another command prints the help JSON", () => {
 	assert.equal(r.stdout, run("help", "--json").stdout);
 });
 
-test("S5: help text and the README say --agent is required unless --role is given", () => {
+test("S5: help text and docs/reference.md say --agent is required unless --role is given", () => {
 	assert.match(run("help").stdout, /--agent <name> +.*Required unless --role is given\./);
-	assert.match(readFileSync(README, "utf8"), /`--agent` is required unless `--role` is given/);
+	assert.match(readFileSync(DOC("reference.md"), "utf8"), /`--agent` is required unless `--role` is given/);
 });
 
-test("S6: help, help --json and the README document --prompt and --args-from-transcript", () => {
+test("S6: help, help --json and the docs document --prompt and --args-from-transcript", () => {
 	const text = run("help").stdout;
 	assert.match(text, /--prompt <text> +.*4000/);
 	assert.match(text, /--args-from-transcript +Read the \/split arguments .*Claude Code transcript/);
@@ -181,10 +183,10 @@ test("S6: help, help --json and the README document --prompt and --args-from-tra
 	const doc = JSON.parse(run("help", "--json").stdout);
 	for (const c of ["launch", "split"]) assert.ok(doc.commands.find((x: { name: string }) => x.name === c).options.some((o: { flag: string; value?: string }) => o.flag === "--prompt" && o.value === "<text>"), c);
 	assert.ok(doc.commands.find((x: { name: string }) => x.name === "split").options.some((o: { flag: string }) => o.flag === "--args-from-transcript"));
-	const readme = readFileSync(README, "utf8");
-	assert.match(readme, /## Prompt/);
-	for (const flag of ["--prompt", "--args-from-transcript"]) assert.ok(readme.includes(flag), `README misses ${flag}`);
-	assert.match(readme.split("## Usage")[1]!.split("\n## ")[0]!, /^\/split gentle \S+ \S+/m);
+	const usageDoc = readFileSync(DOC("usage.md"), "utf8");
+	assert.match(usageDoc, /## Prompt/);
+	for (const flag of ["--prompt", "--args-from-transcript"]) assert.ok(usageDoc.includes(flag), `docs/usage.md misses ${flag}`);
+	assert.match(readFileSync(README, "utf8").split("## Usage")[1]!.split("\n## ")[0]!, /^\/split gentle \S+ \S+/m);
 });
 
 test("the split notice waits 30 s by default for the new agent to be ready", () => {
@@ -196,29 +198,33 @@ test("S1/S10: help, help --json and the README document --watch, send, unwatch, 
 	const text = run("help").stdout;
 	assert.match(text, /--watch on-demand\|every-turn +Make the new split observe this conversation/);
 	assert.match(text, /\[--watch on-demand\|every-turn\]/);
+	assert.match(text, /herdr-split split[\s\S]*?\[--watch on-demand\|every-turn\][\s\S]*?herdr-split agents/);
 	assert.match(text, /\/split <.*> \[<role>\] \[--name <name>\] \[--from\] \[--model <id>\] \[--once\] \[--watch\[=every-turn\]\] \[<prompt>\] \| \/split send \[<name>\] \| \/split unwatch \[<name>\] \(agents:/);
 	const doc = JSON.parse(run("help", "--json").stdout);
-	assert.ok(doc.commands[0].options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"));
-	assert.ok(!doc.commands.find((c: { name: string }) => c.name === "split").options.some((o: { flag: string }) => o.flag === "--watch"));
-	const readme = readFileSync(README, "utf8");
-	assert.match(readme, /^## Watch$/m);
-	const watch = readme.split("\n## Watch\n")[1]!.split("\n## ")[0]!;
-	for (const word of ["--watch", "--watch=every-turn", "/split send", "/split unwatch", "herdr-split note", "watch:", "retentionDays", "config.json", "on-demand", "reserved"]) assert.ok(watch.includes(word), `README Watch misses ${word}`);
-	assert.match(readme, /`watch`/);
-	assert.match(readme.split("### Role files")[1]!, /front-matter takes `agent` and `watch`/);
+	for (const name of ["launch", "split"]) {
+		const cmd = doc.commands.find((c: { name: string }) => c.name === name);
+		assert.ok(cmd.options.some((o: { flag: string; value: string }) => o.flag === "--watch" && o.value === "on-demand|every-turn"), `${name} misses --watch option`);
+		assert.match(cmd.synopsis, /\[--watch on-demand\|every-turn\]/, `${name} synopsis misses --watch`);
+	}
+	const watch = readFileSync(DOC("watch.md"), "utf8");
+	assert.match(watch, /^# Watch$/m);
+	for (const word of ["--watch", "--watch=every-turn", "/split send", "/split unwatch", "herdr-split note", "watch:", "retentionDays", "config.json", "on-demand", "reserved"]) assert.ok(watch.includes(word), `docs/watch.md misses ${word}`);
+	const roles = readFileSync(DOC("roles.md"), "utf8");
+	assert.match(roles, /`watch`/);
+	assert.match(roles.split("## Role files")[1]!, /front-matter takes `agent` and `watch`/);
 });
 
-test("agy: help and the README document agy as a split and watch source, its limits, hooks group and skill", () => {
+test("agy: help and the docs document agy as a split and watch source, its limits, hooks group and skill", () => {
 	const text = run("help").stdout;
 	assert.match(text, /--source-kind <pi\|claude\|agy>|--source-kind +pi\|claude\|agy|source-kind pi\|claude\|agy/);
 	assert.match(text, /--args-from-transcript +Read the \/split arguments .*agy or Claude Code transcript/);
 	assert.match(text, /agy conversation id/);
 	const doc = JSON.parse(run("help", "--json").stdout);
 	assert.equal(doc.commands.find((c: { name: string }) => c.name === "split").options.find((o: { flag: string }) => o.flag === "--source-kind").value, "pi|claude|agy");
-	const readme = readFileSync(README, "utf8");
-	assert.match(readme, /^## agy \(Antigravity CLI\)$/m);
-	const section = readme.split("\n## agy (Antigravity CLI)\n")[1]!.split("\n## ")[0]!;
-	for (const word of ["agy/split/SKILL.md", "~/.gemini/config/skills/split/SKILL.md", "~/.gemini/config/hooks.json", "herdr-split", "PreInvocation", "Stop", "invocationNum", "allowed-tools", "weaker", "transcript", "branched history", "$ANTIGRAVITY_CONVERSATION_ID", "--args-from-transcript"]) assert.ok(section.includes(word), `README agy section misses ${word}`);
-	assert.match(readme.split("\n## Watch\n")[1]!.split("\n## ")[0]!, /Pi \/ gentle-shell, Claude Code or agy/);
-	assert.doesNotMatch(readme, /agy is not a source yet/);
+	const agy = readFileSync(DOC("agy.md"), "utf8");
+	assert.match(agy, /^# agy \(Antigravity CLI\)$/m);
+	for (const word of ["agy/split/SKILL.md", "~/.gemini/config/skills/split/SKILL.md", "~/.gemini/config/hooks.json", "herdr-split", "PreInvocation", "Stop", "invocationNum", "allowed-tools", "weaker", "transcript", "branched history", "$ANTIGRAVITY_CONVERSATION_ID", "--args-from-transcript"]) assert.ok(agy.includes(word), `docs/agy.md misses ${word}`);
+	assert.match(readFileSync(DOC("watch.md"), "utf8"), /Pi \/ gentle-shell, Claude Code or agy/);
+	assert.doesNotMatch(readFileSync(README, "utf8"), /agy is not a source yet/);
+	assert.doesNotMatch(agy, /agy is not a source yet/);
 });
