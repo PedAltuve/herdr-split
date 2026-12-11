@@ -625,11 +625,11 @@ test("#36: hasRunningBackgroundWork detects running agy steps and clears them on
 		"progress and still-running messages do not mark the task done",
 	);
 	assert.equal(
-		check("finished-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" finished with result:\nCommand exited with code 0.')]),
+		check("finished-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" finished with result:\nCommand exited with code 0.'), agyPlanner(3, "ok")]),
 		false,
 	);
 	assert.equal(
-		check("failed-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" failed with error')]),
+		check("failed-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" failed with error'), agyPlanner(3, "failed")]),
 		false,
 	);
 	assert.equal(
@@ -647,6 +647,15 @@ test("#36: hasRunningBackgroundWork detects running agy steps and clears them on
 			{ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nKilled task c/task-1\n" },
 		]),
 		false,
+	);
+	assert.equal(
+		check("killed-other-prefix", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			{ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nKilled task c/task-10\n" },
+		]),
+		true,
+		"killing c/task-10 does not mark c/task-1 done",
 	);
 	assert.equal(check("generic-running", [agyNoticeStep(), { step_index: 1, source: "MODEL", type: "GENERIC", status: "RUNNING", content: "working" }]), true);
 	assert.equal(
@@ -668,6 +677,7 @@ test("#36: hasRunningBackgroundWork detects running agy steps and clears them on
 			agyRunningTask(2, "c/task-2"),
 			agyTaskMessage(3, "c/task-1", 'Task id "c/task-1" finished with result:'),
 			agyTaskMessage(4, "c/task-2", 'Task id "c/task-2" finished with result:'),
+			agyPlanner(5, "both done"),
 		]),
 		false,
 	);
@@ -730,6 +740,34 @@ test("#36: runOnce waits across multiple background turns and when the intermedi
 	assert.equal(await runOnce(herdr, opts({ name: "multi", agentName: "agy", format: null, log: (l: string) => lines.push(l) })), "closed");
 	assert.equal(lines.filter((l) => l.includes("background work still running")).length, 2);
 	assert.match(drained(), /Its reply: Committed on fix branch\.\n/);
+});
+
+test("#36: a completion SYSTEM_MESSAGE with no assistant reply after it is still pending; the later reply is what gets mailed", async (t) => {
+	const dir = scratch(t);
+	const waiting = [agyNoticeStep(), agyRunningTask(1, "c3/task-1"), agyPlanner(2, "Waiting for the baseline npm test run to finish.")];
+	const woken = [...waiting, agyTaskMessage(3, "c3/task-1", 'Task id "c3/task-1" finished with result:\nok')];
+	const answered = [...woken, agyPlanner(4, "All done, 474/474 tests passed.")];
+	const check = (name: string, rows: unknown[]) => hasRunningBackgroundWork("agy", readSession("agy", writeAgyTranscript(dir, name, rows)).path.slice(1));
+	assert.equal(check("woken", woken), true, "the wake-up message alone does not end the turn");
+	assert.equal(check("answered", answered), false);
+	writeAgyTranscript(dir, "c3", woken);
+	const session = { agent: "agy", kind: "id", value: "c3" };
+	const lines: string[] = [];
+	const herdr = fakeHerdr({
+		"agent get": [
+			agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }),
+			() => {
+				writeAgyTranscript(dir, "c3", answered);
+				return agentGet({ agent_status: "idle", completion_seq: 3, agent_session: session });
+			},
+		],
+		"pane close": [{}],
+	});
+	assert.equal(await runOnce(herdr, opts({ name: "wake", agentName: "agy", format: null, log: (l: string) => lines.push(l) })), "closed");
+	assert.equal(lines.filter((l) => l.includes("background work still running")).length, 1);
+	const mailed = drained();
+	assert.match(mailed, /Its reply: All done, 474\/474 tests passed\.\n/);
+	assert.doesNotMatch(mailed, /Waiting for the baseline/);
 });
 
 test("#36: runOnce waits when a RUNNING step has no task id until its status flips to DONE", async (t) => {

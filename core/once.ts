@@ -71,17 +71,19 @@ function taskFinishedInSystemMessage(content: string, taskId: string): boolean {
 
 function taskFinishedInToolOutput(content: string, taskId: string): boolean {
 	const lines = content.split(/\r?\n/);
+	// The id as a whole token, so `c/task-10` does not stand for `c/task-1`.
+	const namesTask = (line: string) => line.split(/\s+/).some((word) => word.replace(/^["']+|["'.,:;]+$/g, "") === taskId);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
 		if (line === `Task: ${taskId}` && i + 1 < lines.length && TERMINAL_STATUS.test(lines[i + 1]!)) return true;
-		if (line.includes(taskId) && (/^(?:Killed|Cancelled|Canceled|Stopped|Terminated)\b/i.test(line) || (line.startsWith(`Task ${taskId} `) && TERMINAL_VERB.test(line.slice(taskId.length + 6))))) return true;
+		if (namesTask(line) && (/^(?:Killed|Cancelled|Canceled|Stopped|Terminated)\b/i.test(line) || (line.startsWith(`Task ${taskId} `) && TERMINAL_VERB.test(line.slice(taskId.length + 6))))) return true;
 	}
 	return false;
 }
 
 /**
  * Whether a turn still has background work running: for agy, a transcript step whose latest status is `RUNNING` and, when it names
- * a background task id, has no later system completion message or terminal task-status output for that id.
+ * a background task id, has no later terminal task-status output for that id and no system completion message for it followed by a planner response.
  */
 export function hasRunningBackgroundWork(kind: SourceKind, entries: PathEntry[]): boolean {
 	if (kind !== "agy") return false;
@@ -97,11 +99,13 @@ export function hasRunningBackgroundWork(kind: SourceKind, entries: PathEntry[])
 		const content = typeof raw.content === "string" ? raw.content : "";
 		const taskId = AGY_TASK_ID.exec(content)?.[1];
 		if (!taskId) return true;
-		const done = ordered.slice(i + 1).some(([, later]) => {
-			const text = typeof later.content === "string" ? later.content : "";
+		const later = ordered.slice(i + 1);
+		const done = later.some(([at, step]) => {
+			const text = typeof step.content === "string" ? step.content : "";
 			if (!text) return false;
-			if (later.type === "SYSTEM_MESSAGE" || later.source === "SYSTEM") return taskFinishedInSystemMessage(text, taskId);
-			if (later.source === "MODEL" && later.type === "GENERIC" && later.status === "DONE") return taskFinishedInToolOutput(text, taskId);
+			// The completion message is what wakes agy: until its next planner response exists, the turn is still pending.
+			if (step.type === "SYSTEM_MESSAGE" || step.source === "SYSTEM") return taskFinishedInSystemMessage(text, taskId) && later.some(([n, r]) => n > at && r.type === "PLANNER_RESPONSE");
+			if (step.source === "MODEL" && step.type === "GENERIC" && step.status === "DONE") return taskFinishedInToolOutput(text, taskId);
 			return false;
 		});
 		if (!done) return true;
