@@ -6,7 +6,8 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readReply, runOnce, waitFirstTurn, type AgentInfo } from "./once.ts";
+import { hasRunningBackgroundWork, readReply, runOnce, waitFirstTurn, type AgentInfo } from "./once.ts";
+import { readSession } from "./sessions.ts";
 import { MAILBOX_HEADER, MAX_NOTE, closeLink, drain, linkIsOpen, listOpen, openLink, stateRoot } from "./watch.ts";
 import { splitNotice, waitAndNotify, type Herdr } from "./split.ts";
 import { runSplit, type SplitDeps } from "../pi/split-command.ts";
@@ -573,4 +574,306 @@ test("D8: the agy hook treats a mailbox notes block as injected notes, not as wh
 	assert.equal(stop.stderr, "", "taken from the transcript: no lag error");
 	const turns = readFileSync(join(sb.env.XDG_STATE_HOME, "herdr-split", "watch", "rev", "turns.jsonl"), "utf8");
 	assert.match(turns, /real prompt/);
+});
+
+// ---- Issue #36: background tasks ----
+
+function writeAgyTranscript(dir: string, id: string, rows: unknown[]): string {
+	const logs = join(dir, "brain", id, ".system_generated", "logs");
+	mkdirSync(logs, { recursive: true });
+	const file = join(logs, "transcript.jsonl");
+	writeFileSync(file, jsonl(rows));
+	return file;
+}
+
+const agyNoticeStep = (notice = NOTICE) => ({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: `<USER_REQUEST>\n${notice}\n</USER_REQUEST>` });
+const agyRunningTask = (step: number, taskId: string) => ({
+	step_index: step,
+	source: "MODEL",
+	type: "GENERIC",
+	status: "RUNNING",
+	content: `Created At: 2026-12-11T07:57:55Z\nTool is running as a background task with task id: ${taskId}\nTask Description: npm test`,
+});
+const agyTaskMessage = (step: number, taskId: string, body: string) => ({
+	step_index: step,
+	source: "SYSTEM",
+	type: "SYSTEM_MESSAGE",
+	status: "DONE",
+	content: `<SYSTEM_MESSAGE>\n[Message] sender=${taskId} content=${body}\n</SYSTEM_MESSAGE>`,
+});
+const agyPlanner = (step: number, content?: string) => ({
+	step_index: step,
+	source: "MODEL",
+	type: "PLANNER_RESPONSE",
+	status: "DONE",
+	...(content === undefined ? {} : { content }),
+});
+
+test("#36: hasRunningBackgroundWork detects running agy steps and clears them only on terminal completion", (t) => {
+	const dir = scratch(t);
+	const check = (name: string, rows: unknown[]) => hasRunningBackgroundWork("agy", readSession("agy", writeAgyTranscript(dir, name, rows)).path.slice(1));
+	assert.equal(check("none", [agyNoticeStep(), agyPlanner(1, "done")]), false);
+	assert.equal(check("running-task", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyPlanner(2, "waiting")]), true);
+	assert.equal(
+		check("still-running-msg", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" is still running after 30s'),
+			{ step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nTask: c/task-1\nStatus: RUNNING\n" },
+		]),
+		true,
+		"progress and still-running messages do not mark the task done",
+	);
+	assert.equal(
+		check("finished-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" finished with result:\nCommand exited with code 0.'), agyPlanner(3, "ok")]),
+		false,
+	);
+	assert.equal(
+		check("failed-msg", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyTaskMessage(2, "c/task-1", 'Task id "c/task-1" failed with error'), agyPlanner(3, "failed")]),
+		false,
+	);
+	assert.equal(
+		check("manage-done", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			{ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nTask: c/task-1\nStatus: DONE\n" },
+		]),
+		false,
+	);
+	assert.equal(
+		check("manage-killed", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			{ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nKilled task c/task-1\n" },
+		]),
+		false,
+	);
+	assert.equal(
+		check("killed-other-prefix", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			{ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: t\nCompleted At: t\nKilled task c/task-10\n" },
+		]),
+		true,
+		"killing c/task-10 does not mark c/task-1 done",
+	);
+	assert.equal(check("generic-running", [agyNoticeStep(), { step_index: 1, source: "MODEL", type: "GENERIC", status: "RUNNING", content: "working" }]), true);
+	assert.equal(
+		check("generic-superseded", [
+			agyNoticeStep(),
+			{ step_index: 1, source: "MODEL", type: "GENERIC", status: "RUNNING", content: "working" },
+			{ step_index: 1, source: "MODEL", type: "GENERIC", status: "DONE", content: "finished" },
+		]),
+		false,
+	);
+	assert.equal(
+		check("two-one-done", [agyNoticeStep(), agyRunningTask(1, "c/task-1"), agyRunningTask(2, "c/task-2"), agyTaskMessage(3, "c/task-1", 'Task id "c/task-1" finished with result:')]),
+		true,
+	);
+	assert.equal(
+		check("two-both-done", [
+			agyNoticeStep(),
+			agyRunningTask(1, "c/task-1"),
+			agyRunningTask(2, "c/task-2"),
+			agyTaskMessage(3, "c/task-1", 'Task id "c/task-1" finished with result:'),
+			agyTaskMessage(4, "c/task-2", 'Task id "c/task-2" finished with result:'),
+			agyPlanner(5, "both done"),
+		]),
+		false,
+	);
+	const piEntries = readSession("pi", piFile(dir, "ok")).path;
+	assert.equal(hasRunningBackgroundWork("pi", piEntries), false);
+	assert.equal(hasRunningBackgroundWork("claude", piEntries), false);
+});
+
+test("#36: runOnce waits for the next turn when agy yields with a background task still RUNNING", async (t) => {
+	const dir = scratch(t);
+	const watch = openLink({ link: "bg", name: "bg", observer: "w1:p9", source: "w1:p1", sourceSession: "src-1" }).link;
+	const turn1Rows = [agyNoticeStep(), agyRunningTask(1, "conv-bg/task-1"), agyPlanner(2, "Waiting for the baseline npm test run to finish.")];
+	const turn2Rows = [...turn1Rows, agyTaskMessage(3, "conv-bg/task-1", 'Task id "conv-bg/task-1" finished with result:\nok'), agyPlanner(4, "All done, 474/474 tests passed.")];
+	writeAgyTranscript(dir, "conv-bg", turn1Rows);
+	const session = { agent: "agy", kind: "id", value: "conv-bg" };
+	const lines: string[] = [];
+	const herdr = fakeHerdr({
+		"agent get": [
+			agentGet({ agent_status: "idle", completion_seq: 2, terminal_id: "term_9", agent_session: session }),
+			agentGet({ agent_status: "idle", completion_seq: 2, terminal_id: "term_9", agent_session: session }),
+			agentGet({ agent_status: "working", completion_seq: 2, terminal_id: "term_9", agent_session: session }),
+			() => {
+				writeAgyTranscript(dir, "conv-bg", turn2Rows);
+				return agentGet({ agent_status: "idle", completion_seq: 3, terminal_id: "term_9", focused: true, agent_session: session });
+			},
+		],
+		"pane close": [{}],
+		"agent focus": [{}],
+	});
+	const result = await runOnce(herdr, opts({ name: "bg", agentName: "agy", format: null, link: watch, log: (l: string) => lines.push(l) }));
+	assert.equal(result, "closed");
+	assert.ok(lines.includes("once: w1:p9 ended its turn with background work still running; waiting for the next turn"), lines.join("\n"));
+	assert.match(drained(), /1\. \[bg\] bg finished its first turn\. Its reply: All done, 474\/474 tests passed\.\n/);
+	assert.equal(linkIsOpen(watch), false);
+	assert.deepEqual(herdr.calls.slice(-2), [["pane", "close", "w1:p9"], ["agent", "focus", "w1:p1"]]);
+});
+
+test("#36: runOnce waits across multiple background turns and when the intermediate turn has no assistant text", async (t) => {
+	const dir = scratch(t);
+	const t1 = [agyNoticeStep(), agyPlanner(1), agyRunningTask(2, "c2/task-2")];
+	const t2 = [...t1, agyTaskMessage(3, "c2/task-2", 'Task id "c2/task-2" finished with result:'), agyRunningTask(4, "c2/task-4"), agyPlanner(5, "Running final verification...")];
+	const t3 = [...t2, agyTaskMessage(6, "c2/task-4", 'Task id "c2/task-4" finished with result:'), agyPlanner(7, "Committed on fix branch.")];
+	writeAgyTranscript(dir, "c2", t1);
+	const session = { agent: "agy", kind: "id", value: "c2" };
+	const lines: string[] = [];
+	const herdr = fakeHerdr({
+		"agent get": [
+			agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }),
+			() => {
+				writeAgyTranscript(dir, "c2", t2);
+				return agentGet({ agent_status: "idle", completion_seq: 3, agent_session: session });
+			},
+			() => {
+				writeAgyTranscript(dir, "c2", t3);
+				return agentGet({ agent_status: "done", completion_seq: 4, agent_session: session });
+			},
+		],
+		"pane close": [{}],
+	});
+	assert.equal(await runOnce(herdr, opts({ name: "multi", agentName: "agy", format: null, log: (l: string) => lines.push(l) })), "closed");
+	assert.equal(lines.filter((l) => l.includes("background work still running")).length, 2);
+	assert.match(drained(), /Its reply: Committed on fix branch\.\n/);
+});
+
+test("#36: a completion SYSTEM_MESSAGE with no assistant reply after it is still pending; the later reply is what gets mailed", async (t) => {
+	const dir = scratch(t);
+	const waiting = [agyNoticeStep(), agyRunningTask(1, "c3/task-1"), agyPlanner(2, "Waiting for the baseline npm test run to finish.")];
+	const woken = [...waiting, agyTaskMessage(3, "c3/task-1", 'Task id "c3/task-1" finished with result:\nok')];
+	const answered = [...woken, agyPlanner(4, "All done, 474/474 tests passed.")];
+	const check = (name: string, rows: unknown[]) => hasRunningBackgroundWork("agy", readSession("agy", writeAgyTranscript(dir, name, rows)).path.slice(1));
+	assert.equal(check("woken", woken), true, "the wake-up message alone does not end the turn");
+	assert.equal(check("answered", answered), false);
+	writeAgyTranscript(dir, "c3", woken);
+	const session = { agent: "agy", kind: "id", value: "c3" };
+	const lines: string[] = [];
+	const herdr = fakeHerdr({
+		"agent get": [
+			agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }),
+			() => {
+				writeAgyTranscript(dir, "c3", answered);
+				return agentGet({ agent_status: "idle", completion_seq: 3, agent_session: session });
+			},
+		],
+		"pane close": [{}],
+	});
+	assert.equal(await runOnce(herdr, opts({ name: "wake", agentName: "agy", format: null, log: (l: string) => lines.push(l) })), "closed");
+	assert.equal(lines.filter((l) => l.includes("background work still running")).length, 1);
+	const mailed = drained();
+	assert.match(mailed, /Its reply: All done, 474\/474 tests passed\.\n/);
+	assert.doesNotMatch(mailed, /Waiting for the baseline/);
+});
+
+test("#36: runOnce waits when a RUNNING step has no task id until its status flips to DONE", async (t) => {
+	const dir = scratch(t);
+	const session = { agent: "agy", kind: "id", value: "c-noid" };
+	writeAgyTranscript(dir, "c-noid", [agyNoticeStep(), { step_index: 1, source: "MODEL", type: "GENERIC", status: "RUNNING", content: "still running" }, agyPlanner(2, "Waiting...")]);
+	const herdr = fakeHerdr({
+		"agent get": [
+			agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }),
+			() => {
+				writeAgyTranscript(dir, "c-noid", [agyNoticeStep(), { step_index: 1, source: "MODEL", type: "GENERIC", status: "DONE", content: "done" }, agyPlanner(2, "Waiting..."), agyPlanner(3, "Finished.")]);
+				return agentGet({ agent_status: "idle", completion_seq: 3, agent_session: session });
+			},
+		],
+		"pane close": [{}],
+	});
+	assert.equal(await runOnce(herdr, opts({ name: "noid", agentName: "agy", format: null })), "closed");
+	assert.match(drained(), /Its reply: Finished\.\n/);
+});
+
+test("#36: a pane that vanishes or times out while waiting on background work sends nothing and closes nothing", async (t) => {
+	const dir = scratch(t);
+	const watch = openLink({ link: "bg", observer: "w1:p9", source: "w1:p1", sourceSession: "src-1" }).link;
+	const session = { agent: "agy", kind: "id", value: "c-wait" };
+	writeAgyTranscript(dir, "c-wait", [agyNoticeStep(), agyRunningTask(1, "c-wait/task-1"), agyPlanner(2, "Waiting...")]);
+	const gone = fakeHerdr({
+		"agent get": [agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }), new Error("pane_not_found")],
+	});
+	assert.equal(await runOnce(gone, opts({ agentName: "agy", format: null, link: watch })), "gone");
+	const slow = fakeHerdr({
+		"agent get": [agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session }), agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session })],
+	});
+	assert.equal(await runOnce(slow, opts({ agentName: "agy", format: null, link: watch, timeoutMs: 25 })), "timeout");
+	assert.equal(drained(), "");
+	assert.equal(linkIsOpen(watch), true);
+});
+
+test("#36: a user follow-up after a turn with a RUNNING step does not loop: sends the first reply and keeps the pane open", async (t) => {
+	const dir = scratch(t);
+	const session = { agent: "agy", kind: "id", value: "c-fu" };
+	writeAgyTranscript(dir, "c-fu", [
+		agyNoticeStep(),
+		agyRunningTask(1, "c-fu/task-1"),
+		agyPlanner(2, "Waiting for tests"),
+		{ step_index: 3, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\nactually stop\n</USER_REQUEST>" },
+		agyPlanner(4, "Stopped"),
+	]);
+	const herdr = fakeHerdr({ "agent get": [agentGet({ agent_status: "idle", completion_seq: 2, agent_session: session })], "pane close": [{}] });
+	assert.equal(await runOnce(herdr, opts({ name: "fu", agentName: "agy", format: null })), "kept");
+	assert.match(drained(), /Its reply: Waiting for tests\n/);
+	assert.ok(!herdr.calls.some((c) => c[1] === "close"));
+});
+
+test("#36 CLI: notify --once waits past an agy turn with a RUNNING step before delivering the reply and closing the pane", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "herdr-split-once36-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const calls = join(dir, "calls.jsonl");
+	const count = join(dir, "count");
+	const brain = join(dir, "brain");
+	const logs = join(brain, "agy-1", ".system_generated", "logs");
+	mkdirSync(logs, { recursive: true });
+	const transcript = join(logs, "transcript.jsonl");
+	const cfg = join(dir, "cfg", "herdr-split");
+	mkdirSync(cfg, { recursive: true });
+	writeFileSync(join(cfg, "agents.json"), JSON.stringify({ agy: { exec: "agy", format: null } }));
+	const fake = join(dir, "herdr");
+	writeFileSync(
+		fake,
+		`#!/usr/bin/env node
+const fs = require("fs");
+const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");
+const k = a.slice(0, 2).join(" ");
+let out = {};
+if (k === "agent get" && a[2] === "w1:p9") {
+  const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, "utf8")) : 0;
+  fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
+  const session = { agent: "agy", kind: "id", value: "agy-1" };
+  if (n === 0) out = { result: { agent: { agent_status: "idle", completion_seq: 1 } } };
+  else if (n === 1) {
+    fs.writeFileSync(${JSON.stringify(transcript)}, [
+      JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\\nthe notice\\n</USER_REQUEST>" }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: agy-1/task-1" }),
+      JSON.stringify({ step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Waiting for npm test..." }),
+    ].join("\\n") + "\\n");
+    out = { result: { agent: { agent_status: "idle", completion_seq: 2, agent_session: session } } };
+  } else {
+    fs.appendFileSync(${JSON.stringify(transcript)}, [
+      JSON.stringify({ step_index: 3, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", content: 'Task id "agy-1/task-1" finished with result: ok' }),
+      JSON.stringify({ step_index: 4, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Tests passed, work complete." }),
+    ].join("\\n") + "\\n");
+    out = { result: { agent: { agent_status: "idle", completion_seq: 3, focused: true, agent_session: session } } };
+  }
+}
+process.stdout.write(JSON.stringify(out));
+`,
+	);
+	chmodSync(fake, 0o755);
+	const notice = join(dir, "notice.txt");
+	writeFileSync(notice, "the notice");
+	const env = { ...process.env, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_SPLIT_HERDR: fake, HERDR_SPLIT_AGY_BRAIN: brain, TMPDIR: dir, XDG_CONFIG_HOME: join(dir, "cfg"), XDG_STATE_HOME: join(dir, "state") };
+	const r = spawnSync(BIN, ["notify", "--pane", "w1:p9", "--notice-file", notice, "--once", "--agent", "agy", "--source-pane", "w1:p1", "--source-session", "sid-36", "--name", "bg"], { env, encoding: "utf8", timeout: 20000 });
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /ended its turn with background work still running; waiting for the next turn/);
+	assert.match(r.stdout, /once: pane w1:p9 closed/);
+	const list = JSON.parse(spawnSync(BIN, ["watch", "list", "--source-pane", "w1:p1", "--source-session", "sid-36"], { env, encoding: "utf8" }).stdout);
+	const out = spawnSync(BIN, ["watch", "drain", "--link", list.find((l: { mailbox?: boolean }) => l.mailbox).link], { env, encoding: "utf8" }).stdout;
+	assert.match(out, /1\. \[bg\] bg finished its first turn\. Its reply: Tests passed, work complete\.\n/);
 });
